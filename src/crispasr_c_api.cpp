@@ -389,6 +389,10 @@
 #include "moss_transcribe.h"
 #define CA_HAVE_MOSS_TRANSCRIBE 1
 #endif
+#if __has_include("jais_asr.h")
+#include "jais_asr.h"
+#define CA_HAVE_JAIS_ASR 1
+#endif
 #if __has_include("moss_transcribe_diarize.h")
 #include "moss_transcribe_diarize.h"
 #include "core/moss_diarize_segments.h"
@@ -2591,6 +2595,9 @@ struct crispasr_session {
 #endif
 #ifdef CA_HAVE_MOSS_TRANSCRIBE
     moss_transcribe_context* moss_transcribe_ctx = nullptr;
+#ifdef CA_HAVE_JAIS_ASR
+    jais_asr_context* jais_asr_ctx = nullptr;
+#endif
 #endif
 #ifdef CA_HAVE_MOSS_DIARIZE
     moss_diarize_context* moss_diarize_ctx = nullptr;
@@ -3767,10 +3774,10 @@ CA_EXPORT crispasr_session* crispasr_session_open_explicit(const char* model_pat
                 std::string dir = model_path;
                 const size_t cut = dir.find_last_of("/\\");
                 dir = cut == std::string::npos ? std::string(".") : dir.substr(0, cut);
-                const std::string near = dir + "/ggml-silero-v6.2.0.bin";
-                if (FILE* f = std::fopen(near.c_str(), "rb")) {
+                const std::string adjacent_vad = dir + "/ggml-silero-v6.2.0.bin";
+                if (FILE* f = std::fopen(adjacent_vad.c_str(), "rb")) {
                     std::fclose(f);
-                    vp = near;
+                    vp = adjacent_vad;
                 } else {
                     vp = crispasr_managed_download("ggml-silero-v6.2.0.bin",
                                                    "https://huggingface.co/ggml-org/whisper-vad/resolve/"
@@ -4705,6 +4712,21 @@ CA_EXPORT crispasr_session* crispasr_session_open_explicit(const char* model_pat
         return s;
     }
 #endif
+#ifdef CA_HAVE_JAIS_ASR
+    if (s->backend == "jais-asr" || s->backend == "jais_asr" || s->backend == "jais") {
+        s->backend = "jais-asr";
+        jais_asr_context_params p = jais_asr_context_default_params();
+        p.n_threads = s->n_threads;
+        p.verbosity = g_open_verbosity_tls;
+        p.use_gpu = g_open_use_gpu_tls;
+        s->jais_asr_ctx = jais_asr_init_from_file(model_path, p);
+        if (!s->jais_asr_ctx) {
+            delete s;
+            return nullptr;
+        }
+        return s;
+    }
+#endif
 #ifdef CA_HAVE_MOSS_DIARIZE
     if (s->backend == "moss-diarize" || s->backend == "moss_diarize" || s->backend == "moss-transcribe-diarize" ||
         s->backend == "moss_transcribe_diarize") {
@@ -5543,6 +5565,9 @@ CA_EXPORT int crispasr_session_available_backends(char* out_csv, int out_cap) {
 #ifdef CA_HAVE_MOSS_TRANSCRIBE
     list += ",moss-transcribe";
 #endif
+#ifdef CA_HAVE_JAIS_ASR
+    list += ",jais-asr";
+#endif
 #ifdef CA_HAVE_MOSS_DIARIZE
     list += ",moss-diarize";
 #endif
@@ -6057,8 +6082,15 @@ static const char* session_sole_language(const std::string& backend, const std::
             return nullptr;
         return "en";
     }
+#ifdef CA_HAVE_GIGAAM
+    // v3 / v4 are Russian-first without a language input; Multilingual-v2
+    // (language codes in the GGUF) takes a hint, checked per call.
+    if (backend == "gigaam")
+        return gigaam_check_language_file(model_path.c_str(), "auto") >= 0 ? nullptr : "ru";
+#else
     if (backend == "gigaam")
         return "ru";
+#endif
     // Upstream card: English-only preview; zh/de audio yields rough English
     // translations at rc 0 without this (verified 2026-09-02). The diarize
     // sibling is a different checkpoint and is deliberately NOT listed here.
@@ -7070,12 +7102,21 @@ static crispasr_session_result* transcribe_single(crispasr_session* s, const flo
 #endif
 #ifdef CA_HAVE_GIGAAM
     if (s->backend == "gigaam" && s->gigaam_ctx) {
-        // GigaAM-v3 is Russian-only, so the sticky source_language is not a
-        // steering knob here; it is ignored on purpose.
+        // GigaAM-v3 / v4 have no language input, so the sticky
+        // source_language is not a steering knob for them; it is ignored on
+        // purpose. Multilingual-v2 takes it as its hint: the per-call language
+        // wins, then the sticky one, then "auto".
         // The transducer's per-frame symbol cap is this backend's only decode
         // knob — forward it here too, not just in the CLI adapter (#292: a fix
         // made in one surface never reaches bindings/server).
         gigaam_set_max_symbols(s->gigaam_ctx, s->max_new_tokens);
+        if (gigaam_n_languages(s->gigaam_ctx) > 0) {
+            const char* hint = lang_set ? language : (s->source_language.empty() ? "auto" : s->source_language.c_str());
+            if (gigaam_set_language(s->gigaam_ctx, hint) != 0) {
+                delete r;
+                return nullptr;
+            }
+        }
         gigaam_result* gr = gigaam_transcribe_ex(s->gigaam_ctx, pcm, n_samples, 0);
         if (!gr) {
             delete r;
@@ -8732,6 +8773,17 @@ static crispasr_session_result* transcribe_single(crispasr_session* s, const flo
             // nowhere to inject an ask/language hint. Both are ignored.
             hojo_asr_set_max_new_tokens(s->hojo_asr_ctx, s->max_new_tokens); // #292
             text = hojo_asr_transcribe(s->hojo_asr_ctx, pcm, n_samples);
+            need_free = true;
+        }
+#endif
+#ifdef CA_HAVE_JAIS_ASR
+        if (!text && s->jais_asr_ctx) {
+            // Language → decision-tag prefill ([EG], [en], ...); unknown → model decides.
+            const std::string eff_lang = lang_set ? lang : s->source_language;
+            if (!jais_asr_set_language(s->jais_asr_ctx, eff_lang.c_str()))
+                jais_asr_set_language(s->jais_asr_ctx, "auto");
+            jais_asr_set_max_new_tokens(s->jais_asr_ctx, s->max_new_tokens);
+            text = jais_asr_transcribe(s->jais_asr_ctx, pcm, n_samples);
             need_free = true;
         }
 #endif
@@ -13485,6 +13537,10 @@ CA_EXPORT void crispasr_session_close(crispasr_session* s) {
 #ifdef CA_HAVE_MOSS_TRANSCRIBE
     if (s->moss_transcribe_ctx)
         moss_transcribe_free(s->moss_transcribe_ctx);
+#ifdef CA_HAVE_JAIS_ASR
+    if (s->jais_asr_ctx)
+        jais_asr_free(s->jais_asr_ctx);
+#endif
 #endif
 #ifdef CA_HAVE_MOSS_DIARIZE
     if (s->moss_diarize_ctx)

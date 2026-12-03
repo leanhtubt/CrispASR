@@ -861,6 +861,34 @@ TEST_CASE("registry: moss-audio has entry", "[unit][registry]") {
     REQUIRE(crispasr_registry_lookup("moss-audio", e));
 }
 
+TEST_CASE("registry: gigaam-v4 has a pinned entry; gigaam stays v3", "[unit][registry]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("gigaam-v4", e));
+    REQUIRE(e.filename == "gigaam-v4-e2e-rnnt-q8_0.gguf");
+    REQUIRE(e.url.find("/resolve/e871032515f71694ac45ee2cc9e1790ec58a718f/") != std::string::npos);
+    REQUIRE(crispasr_registry_lookup("gigaam", e));
+    REQUIRE(e.filename == "gigaam-v3-e2e-rnnt-q8_0.gguf");
+}
+
+TEST_CASE("registry: gigaam-multilingual-v2 has a pinned entry under both names", "[unit][registry]") {
+    for (const char* name : {"gigaam-multilingual-v2", "gigaam-mlv2"}) {
+        CrispasrRegistryEntry e;
+        REQUIRE(crispasr_registry_lookup(name, e));
+        REQUIRE(e.filename == "gigaam-multilingual-v2-e2e-rnnt-q8_0.gguf");
+        REQUIRE(e.url.find("/resolve/16115dad78d959ab725350a294f58dd20fb3eaa1/") != std::string::npos);
+    }
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("gigaam", e));
+    REQUIRE(e.filename == "gigaam-v3-e2e-rnnt-q8_0.gguf");
+}
+
+TEST_CASE("registry: jais-asr has a pinned Q4_K entry", "[unit][registry]") {
+    CrispasrRegistryEntry e;
+    REQUIRE(crispasr_registry_lookup("jais-asr", e));
+    REQUIRE(e.filename == "jais-asr-q4_k.gguf");
+    REQUIRE(e.url.find("/resolve/94219ce6fdadbfead058824730a727d89c15dd25/") != std::string::npos);
+}
+
 TEST_CASE("registry: moss-transcribe has entry", "[unit][registry]") {
     CrispasrRegistryEntry e;
     REQUIRE(crispasr_registry_lookup("moss-transcribe", e));

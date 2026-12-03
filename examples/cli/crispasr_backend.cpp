@@ -78,6 +78,7 @@ std::unique_ptr<CrispasrBackend> crispasr_make_moss_tts_backend();
 std::unique_ptr<CrispasrBackend> crispasr_make_moss_tts_local_backend();
 std::unique_ptr<CrispasrBackend> crispasr_make_hojo_asr_backend();
 std::unique_ptr<CrispasrBackend> crispasr_make_moss_transcribe_backend();
+std::unique_ptr<CrispasrBackend> crispasr_make_jais_asr_backend();
 std::unique_ptr<CrispasrBackend> crispasr_make_moss_transcribe_diarize_backend();
 std::unique_ptr<CrispasrBackend> crispasr_make_funasr_backend();
 std::unique_ptr<CrispasrBackend> crispasr_make_paraformer_backend();
@@ -143,7 +144,8 @@ std::unique_ptr<CrispasrBackend> crispasr_create_backend(const std::string& requ
     // affects the model-registry lookup + CLI dispatch.
     if (name == "whisper" || name == "tiron")
         return crispasr_make_whisper_backend();
-    if (name == "gigaam" || name == "gigaam-v3" || name == "gigaam3")
+    if (name == "gigaam" || name == "gigaam-v3" || name == "gigaam3" || name == "gigaam-v4" || name == "gigaam4" ||
+        name == "gigaam-multilingual-v2" || name == "gigaam-mlv2")
         return crispasr_make_gigaam_backend();
     if (name == "dolphin")
         return crispasr_make_dolphin_backend();
@@ -354,6 +356,8 @@ std::unique_ptr<CrispasrBackend> crispasr_create_backend(const std::string& requ
         return crispasr_make_moss_audio_backend();
     if (name == "hojo-asr" || name == "hojo_asr" || name == "hojo")
         return crispasr_make_hojo_asr_backend();
+    if (name == "jais-asr" || name == "jais_asr" || name == "jais")
+        return crispasr_make_jais_asr_backend();
     if (name == "moss-transcribe" || name == "moss_transcribe" || name == "mosstranscribe")
         return crispasr_make_moss_transcribe_backend();
     if (name == "moss-diarize" || name == "moss_diarize" || name == "moss-transcribe-diarize" ||
@@ -510,6 +514,7 @@ std::vector<std::string> crispasr_list_backends() {
         "moss-audio",
         "moss-transcribe",
         "moss-diarize",
+        "jais-asr",
         "funasr",
         "fun-asr-mlt-nano",
         "paraformer",
@@ -963,6 +968,8 @@ static std::string detect_backend_unchecked(const std::string& model_path) {
         return "zonos";
     if (contains_ci("hojo"))
         return "hojo-asr";
+    if (contains_ci("jais") && contains_ci("asr"))
+        return "jais-asr";
     if (contains_ci("moss") && contains_ci("diarize"))
         return "moss-diarize";
     if (contains_ci("moss") && contains_ci("transcribe"))

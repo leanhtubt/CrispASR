@@ -765,13 +765,15 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
     // non-terminating emission loop), and both heads are tiny — joint.* +
     // decoder.embed.* together are under 2 MB against a 220 M-param encoder, so
     // keeping them at source precision costs nothing. The CTC head (head.ctc.*)
-    // is the same argument, one matmul wide. Override with
+    // is the same argument, one matmul wide. The Multilingual-v2 language
+    // tensors (lang.*: embedding table, FiLM projections, late fusion) are
+    // F32 in the converter's output as well and stay so. Override with
     // CRISPASR_GIGAAM_QUANT_ALL=1.
     const bool is_gigaam = (arch == "gigaam");
     const char* env_gigaam_all = std::getenv("CRISPASR_GIGAAM_QUANT_ALL");
     const bool gigaam_quant_all = is_gigaam && env_gigaam_all && *env_gigaam_all && *env_gigaam_all != '0';
     if (is_gigaam && !gigaam_quant_all) {
-        printf("%s: gigaam — keeping joint.*, decoder.*, head.ctc.* and encoder.pre.* at source "
+        printf("%s: gigaam — keeping joint.*, decoder.*, head.ctc.*, encoder.pre.* and lang.* at source "
                "precision (override with CRISPASR_GIGAAM_QUANT_ALL=1)\n",
                __func__);
     }
@@ -865,6 +867,20 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
     if (is_parakeet && parakeet_is_rnnt && !parakeet_quant_all) {
         printf("%s: parakeet RNNT — keeping joint.* and decoder.embed.* at source precision "
                "(override with CRISPASR_PARAKEET_QUANT_ALL=1)\n",
+               __func__);
+    }
+
+    // Nemotron streaming RNN-T (arch "nemotron", #613): same joint argmax as
+    // parakeet, but over a 13088-token multilingual vocab, plus the language
+    // prompt projection (prompt_kernel.*). Quantizing them leaked rare-script
+    // tokens (Thai U+0E48 runs) into Mandarin output. All are tiny next to the
+    // encoder. Override with CRISPASR_NEMOTRON_QUANT_ALL=1.
+    const bool is_nemotron = (arch == "nemotron");
+    const char* env_nemotron_all = std::getenv("CRISPASR_NEMOTRON_QUANT_ALL");
+    const bool nemotron_quant_all = env_nemotron_all && *env_nemotron_all && *env_nemotron_all != '0';
+    if (is_nemotron && !nemotron_quant_all) {
+        printf("%s: nemotron — keeping joint.*, decoder.embed.* and prompt_kernel.* at source precision "
+               "(override with CRISPASR_NEMOTRON_QUANT_ALL=1)\n",
                __func__);
     }
 
@@ -1137,12 +1153,14 @@ static bool crispasr_model_quantize(const std::string& fname_inp, const std::str
                sname.find("fast_embeddings") == 0 || sname.find("fast_output") == 0)) &&
             !(is_parakeet && parakeet_is_rnnt && !parakeet_quant_all &&
               (sname.find("joint.") == 0 || sname.find("decoder.embed") == 0)) &&
+            !(is_nemotron && !nemotron_quant_all &&
+              (sname.find("joint.") == 0 || sname.find("decoder.embed") == 0 || sname.find("prompt_kernel.") == 0)) &&
             // encoder.pre.* stays unquantized for the same reason it is F32 in the
             // converter: the mel is un-normalized log-mel, so the subsampling convs
             // carry large values whose rounding error cascades through all 16 blocks.
             !(is_gigaam && !gigaam_quant_all &&
               (sname.find("joint.") == 0 || sname.find("decoder.") == 0 || sname.find("head.ctc.") == 0 ||
-               sname.find("encoder.pre.") == 0 || sname.find("preprocessor.") == 0)) &&
+               sname.find("encoder.pre.") == 0 || sname.find("preprocessor.") == 0 || sname.find("lang.") == 0)) &&
             !(t5_keep_embed && (sname.find("shared.embed") == 0 || sname.find("lm_head") == 0)) &&
             !(is_marian && std::any_of(marian_keep.begin(), marian_keep.end(),
                                        [&](const std::string& k) { return sname.find(k) != std::string::npos; })) &&

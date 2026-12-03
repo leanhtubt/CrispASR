@@ -1,3 +1,96 @@
+### TheWhisper standard-checkpoint CPU qualification — active (2026-12-02)
+
+- Continue #623's first candidate from docs-only checkpoint `db57a6061`.
+  Pin `TheStageAI/thewhisper-large-v3-turbo` revision
+  `27cace36991425c1836e6c5bc7ed1010a313c74e`; standard root checkpoint only,
+  not TheStageAI's Elastic SDK/engine variants.
+- Root owns hosted orchestration; two bounded existing agents own the public
+  Whisper logit-probe fixture and pure scale-aware/transcript controls. No
+  runtime graph changes or duplicated provider/model runs.
+- Local user.slice is above build admission; no local model/build is allowed.
+  Existing Actions queued/in-progress lists were empty. Use one bounded hosted
+  CPU producer, checkpoint converted bytes/reference before native acceptance,
+  then validate exact artifact/source in a separate consumer phase.
+- First producer [46963069098](https://github.com/CrispStrobe/CrispASR/actions/runs/46963069098)
+  at `086ae5b7550691363cfe7aef9a8a9034955eceaf` failed before model work:
+  OpenAI Whisper's isolated setup imports unavailable `pkg_resources`.
+  The actual producer script was skipped; no reference/native result exists.
+- Repair: a producer-specific build constraint pins setuptools80.9.0 (official
+  wheel inspected/verified to contain pkg_resources). Runtime/model/SDK pins,
+  build isolation and all numerical/transcript gates remain unchanged.
+  Preserve the failed run; move the qualification branch only by normal
+  fast-forward after terminal failure and submit one repaired producer.
+- Repaired producer [46966980070](https://github.com/CrispStrobe/CrispASR/actions/runs/46966980070),
+  job `143770586751`, source `ddce2cabdab81ea4da2df95cdb5c680a4268d7ba`;
+  terminal failed before reference inference; no native consumer was submitted.
+- Producer46966980070 passed installation and conversion, then failed before
+  reference inference because ffmpeg was absent. Its partial converted artifact
+  15652912896 is retained, with no COMPLETE marker. Add pinned imageio-ffmpeg0.6.0
+  and an early decoder/version preflight; preserve model/converter/gates.
+- Decoder-repaired producer [46972536328](https://github.com/CrispStrobe/CrispASR/actions/runs/46972536328),
+  job143790929708, frozen source203ef7fead92786672ca11c4941c1b09dbd8bfe9,
+  submitted after Pages succeeded and active/queued lists were empty. Await
+  its exact result; no duplicate model/provider run. Producer passed; independent
+  COMPLETE/manifest/case-logit hash/finite/EOS audit passed (selected evidence
+  only, no local model payload). Same-source native consumer46974908702 is
+  failed at the Korean logit gate: cosine0.992777336, relativeL2 0.135223685.
+  Preserve failed artifact15656803701; no threshold/pin/feature waiver.
+- Retained16 pure controls, probe syntax and three decoder mock controls pass.
+  Recovered headroom admitted native-artifact acquisition and independent raw
+  audit: English logits/CLI/Session PASS; Korean logits FAIL. Korean CLI/Session
+  alone remain UNRUN. No model/native execution occurred on the shared host.
+- User explicitly requested one GPU kernel with network access after reading
+  the sibling Kaggle guide. Prepared self-contained CUDA/stdlib retained-array
+  audit in `tools/kaggle/thewhisper-623-logit-audit/`, with direct pinned evidence
+  retrieval and the existing credential dataset. No new evidence dataset,
+  model, native build or threshold waiver. AST/CPU controls pass; publication
+  and actual CUDA audit are pending. Preserve the failed Korean result.
+- Planned gates: immutable source/model/audio/tokenizer hashes, converted-binary/header
+  integrity, same-mel/prefill first-step logits (cosine and scale), decoded-output
+  match through CLI and session C ABI. Two public fixtures only; no model/quant
+  sweep, GPU/performance claim or registry entry before actual acceptance.
+
+### GPU input preparation — metadata complete, execution unrun (2026-12-02)
+
+- [#610/#613 immutable inputs](docs/validation/gpu-610-613-input-pins.md):
+  current VibeVoice Q8_0 and corrected Nemotron Q4_K are pinned by revision,
+  byte size and published SHA; both FLEURS text manifests are hashed. No model
+  weights/audio were downloaded and exact reporter input identity is incomplete.
+- Fresh headroom later admitted one read-only provider-account listing, which
+  succeeded. GPU quota/slots/device remain unverified; no GPU run was started.
+  Preserve the existing TheWhisper compute submission and actual runtime gates.
+
+### Release/backlog preparation — completed; GPU acceptance blocked (2026-12-02)
+
+- Audited code `fc2547e8609ba66b533eb7bf4aaa2a4f90dd795f`; branch
+  `review/status-20261202`. Three bounded subagents completed the release,
+  Compact Redux and #623 lanes; root reconciled this plan and assessed GPU
+  admission. No duplicate runtime experiments or builds.
+- [Current maintenance handoff](docs/maintenance-handoff.md) and
+  [release readiness](docs/validation/release-readiness-20261202.md) reconcile
+  all 14 open issues and the sole open PR against actual source/comments.
+  [Draft v0.8.56 notes](RELEASE_NOTES_v0.8.56.md) are ready; VERSION remains
+  0.8.55. No bump/tag/publication or issue closure.
+- [PR #616 direction](docs/validation/compact-redux-integration-direction.md):
+  prefer the existing ggml fork, format/CPU first and separate accelerators;
+  serialized type-ID, module compatibility and contributor agreement still
+  need resolution. No public reply, workflow approval or merge was sent.
+- [#623 triage](docs/validation/issue623-model-triage.md): TheWhisper standard
+  checkpoint first; Fourier needs full generation-recipe plumbing and NC
+  treatment; Ishiki needs multi-stream/router/fusion orchestration. Exact
+  checkpoint support and actual VRAM by quant remain unqualified.
+- [GPU acceptance](docs/validation/gpu-acceptance-610-613.md) for #610/#613 is
+  prepared but unrun. No local CUDA device; 128 MiB provider-client allowance
+  would violate 1 GiB projected headroom at the observed user.slice usage.
+  Remote authentication/slots are unverified. No provider job was launched.
+- Existing audited source has 11 successful reported workflows. The dated
+  queues below are historical: #599 merged/#598 closed; #609 per-request
+  setters/reply and #579 Ultra auto-download/local head already exist.
+- Keep user.slice <=3.8 GiB before builds, at least1 GiB projected headroom
+  under5 GiB and at least12 GiB free fast disk for heavy builds. Preserve all
+  runtime, model, sanitizer, feature and performance gates. No new backend,
+  model, performance or CI execution is implied by these documentation results.
+
 ### Silero VAD v6.3 — now the `--vad` default (2026-11-27)
 
 `-vm silero-v6.3` downloads `ggml-silero-v6.3.0.bin` from cstr/silero-vad-GGUF
@@ -356,7 +449,7 @@ acceptance) is in [the handoff, "Open tasks"](docs/maintenance-handoff.md#open-t
 ### Issue #609 bt2-tts remaining defects — fix on main, reply drafted (2026-11-27)
 
 - Done: 2de2f9ae splits a sentence over the 600-byte TTS chunk cap at a clause boundary (000522: old cut broken in 9/28 runs, clause split 0/28; CI 46000563841, lint 46000568395 green). The other 26 defect classes are the model's, measured in HISTORY 2026-11-27 with `tools/ci-heavy/bt2_609_ab.py`; input-side guidance (write `Monsieur`, spell out elided years, no `[brackets]` around spoken text) is in the bt2-tts row of `docs/tts.md`.
-- Open: (1) the #609 reply is drafted in the session report and waits for the maintainer; (2) the server copies a request's `temperature` into the params, but the bt2 CLI/server adapter applies only the startup value (`breeze_tts_2_set_temperature` is never called per request; the session C-ABI does call it); (3) the first two words of a generation hold 5/28 of the reported defect sites; no mitigation tried.
+- Reconciled 2026-12-02: the owner reply is already posted on #609. Per-request temperature/top-k/top-p/repetition penalty are implemented in `93cc8f44c`; per-request token limits are implemented in `c12523fdf`. These are completed source fixes, not pending adapter work. The reporter plans a new corpus pass. Remaining name/year/pronunciation/sampling limitations are described in the issue; the retained CPU measurements do not certify GPU behavior. See [release readiness](docs/validation/release-readiness-20261202.md).
 
 ### Issue #589 generated semantic feedback — gated implementation Codex (2026-11-14)
 
@@ -1233,3 +1326,12 @@ instructions remain in gitignored local Markdown.
   exact; invalid mode/count/input/F16 overflow controls and0.25 perturbation pass.
   [Receipt](docs/vibevoice/prefill-kv-mode-control-2026-11-15.json).
 - No native rebuild,7B/GPU run, production-default or threshold change.
+
+
+2026-12-03 evidence correction and GPU audit: the downloaded raw receipt shows
+English logits, CLI and Session PASS; Korean logits FAIL. Earlier English-failure
+attribution came from a generic traceback and was incorrect. Independent raw
+array metrics reproduce both outcomes; English transcripts independently match.
+User explicitly requested one network-enabled GPU kernel. Prepared CUDA/CPU
+retained-array audit with pinned artifacts and existing credential dataset; no
+model or native build. No threshold/pin/feature waiver. Runtime result pending.

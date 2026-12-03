@@ -2437,8 +2437,8 @@ catch_discover_tests(test-mimoasr-params
     PROPERTIES LABELS "unit;mimo_asr"
 )
 
-# ─── test-gigaam-params — Catch2 unit tests for gigaam_context_params defaults
-# and null-guard coverage. No GGUF required. ───────────────────────────────────
+# ─── test-gigaam-params — Catch2 unit tests for gigaam_context_params defaults,
+# null-guard coverage and the language-hint grammar (metadata-only GGUF). ─────
 add_executable(test-gigaam-params
     test-gigaam-params.cpp
 )
@@ -2448,10 +2448,27 @@ target_include_directories(test-gigaam-params PRIVATE
 target_link_libraries(test-gigaam-params PRIVATE
     Catch2::Catch2WithMain
     gigaam
+    ggml
 )
 catch_discover_tests(test-gigaam-params
     TEST_SPEC "[unit]"
     PROPERTIES LABELS "unit;gigaam"
+)
+
+# ─── test-jais-asr-params — jais_asr defaults and null guards (#614). No GGUF required.
+add_executable(test-jais-asr-params
+    test-jais-asr-params.cpp
+)
+target_include_directories(test-jais-asr-params PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-jais-asr-params PRIVATE
+    Catch2::Catch2WithMain
+    jais_asr
+)
+catch_discover_tests(test-jais-asr-params
+    TEST_SPEC "[unit]"
+    PROPERTIES LABELS "unit;jais-asr"
 )
 
 # ─── test-wespeaker — live integration tests for the WeSpeaker embedder
@@ -7288,6 +7305,9 @@ if(Python3_EXECUTABLE AND CRISPASR_BUILD_EXAMPLES)
     endforeach()
 endif()
 if(Python3_EXECUTABLE)
+    add_test(NAME thewhisper-acceptance-controls
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_thewhisper_acceptance_checks.py -v)
+    set_tests_properties(thewhisper-acceptance-controls PROPERTIES LABELS "unit;ci" TIMEOUT 30)
     add_test(NAME sanitized-python-launch-controls
         COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_sanitized_python_launch.py -v)
     set_tests_properties(sanitized-python-launch-controls PROPERTIES LABELS "unit;ci" TIMEOUT 90)
@@ -7342,6 +7362,21 @@ catch_discover_tests(test-cpu-linear
     PROPERTIES LABELS "unit;firered"
 )
 
+# ─── test-packed-linear — core_packed_linear (the gigaam decoder's SIMD
+# GEMV/GEMM) vs the scalar loop it replaced, bit for bit on every ISA the host
+# has. Contraction off for this TU so the reference is the unfused chain the
+# kernels reproduce (see the hift-simdconv note above). No model required.
+if (NOT MSVC)
+    set_source_files_properties(test-packed-linear.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+add_executable(test-packed-linear test-packed-linear.cpp)
+target_include_directories(test-packed-linear PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test-packed-linear PRIVATE Catch2::Catch2WithMain Threads::Threads)
+catch_discover_tests(test-packed-linear
+    TEST_SPEC "[unit][core][packed_linear]"
+    PROPERTIES LABELS "unit;core;gigaam"
+)
+
 # ─── test-gpu-plugin-hint — GPU plugin load-failure advice wording (#606) ────
 add_executable(test-gpu-plugin-hint test-gpu-plugin-hint.cpp)
 target_include_directories(test-gpu-plugin-hint PRIVATE ${PROJECT_SOURCE_DIR}/examples/cli)
@@ -7359,4 +7394,21 @@ target_link_libraries(test-bt2-sampling PRIVATE Catch2::Catch2WithMain)
 catch_discover_tests(test-bt2-sampling
     TEST_SPEC "[unit]"
     PROPERTIES LABELS "unit;tts"
+)
+
+# ─── test-issue-617-speaker-labels — --no-speaker-labels drops "(speaker N)" from text output (hermetic, unit)
+add_executable(test-issue-617-speaker-labels
+    test-issue-617-speaker-labels.cpp
+    ${PROJECT_SOURCE_DIR}/examples/cli/crispasr_output.cpp
+)
+target_include_directories(test-issue-617-speaker-labels PRIVATE
+    ${PROJECT_SOURCE_DIR}/examples/cli
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-issue-617-speaker-labels PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-issue-617-speaker-labels
+    TEST_SPEC "[issue-617]"
+    PROPERTIES LABELS "unit;output;issue-617"
 )
