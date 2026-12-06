@@ -1,7 +1,5 @@
 # CrispASR
 
-[Impressum](https://crispstrobe.github.io/impressum.html)
-
 **One C++ binary, 149 backends — 71 of them TTS engines — plus multilingual text translation, zero Python dependencies.**
 
 CrispASR started as a fork of [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and extends that base into a **unified speech engine** called `crispasr`, backed by full ggml C++ runtimes for major open-weights ASR *and* TTS architectures. One build, one binary, one consistent CLI — pick the backend at the command line or let CrispASR auto-detect it from your GGUF file. See [Text-to-Speech](#text-to-speech-models) for the TTS side.
@@ -175,7 +173,7 @@ from the GGUF metadata. Jump to the [TTS table](#text-to-speech-models) for the 
 | **parakeet** | [`oruk/orukeet`](https://huggingface.co/cstr/orukeet-GGUF) (`-m orukeet`) | parakeet-tdt-0.6b-v3 fine-tune, half the encoder's depthwise kernels replaced by fitted Gabor functions | 25 EU (auto-detect) | CC-BY-SA-4.0 |
 | **parakeet** | [`moondream/parakeet-ultra`](https://huggingface.co/cstr/parakeet-ultra-GGUF) (`-m parakeet-ultra`) | parakeet-tdt-0.6b-v3 architecture shipped in transformers format; converted with `--hf` | 25 EU (auto-detect) | CC-BY-4.0 |
 | **parakeet** | [`FluidVoice-Labs/fluid-speech-pro`](https://huggingface.co/cstr/fluid-speech-pro-GGUF) (`-m fluid-speech-pro`, `-m fluid-speech-pro-clean`) | parakeet-tdt-0.6b-v3 + one FrameCleaner block after subsampling; optional clean mode (no fillers/repetitions) folded in at conversion | 25 EU (auto-detect) | CC-BY-4.0 |
-| **parakeet** | [`moondream/parakeet-redux`](https://huggingface.co/cstr/parakeet-redux-GGUF) (`-m parakeet-redux`) | parakeet-tdt-0.6b-v3 with a ternary (base-3 packed) encoder, dequantised exactly by the converter | 25 EU (auto-detect) | CC-BY-4.0 |
+| **parakeet** | [`moondream/parakeet-redux`](https://huggingface.co/cstr/parakeet-redux-GGUF) (`-m parakeet-redux`) | parakeet-tdt-0.6b-v3 with a ternary (base-3 packed) encoder; the default 217 MB GGUF keeps it exactly as ggml Q2_0 (`--quant q2_0`, #624) | 25 EU (auto-detect) | CC-BY-4.0 |
 | **phonon2** | [`FermionResearch/Phonon-2`](https://huggingface.co/cstr/phonon2-GGUF) (`-m phonon2`) | Parakeet TDT v3 with retrained five-value encoder weights; [conversion and validation](docs/phonon2.md), [architecture](docs/architecture.md#phonon2) | English | CC-BY-4.0 |
 | **parakeet** | [`nvidia/parakeet-tdt-0.6b-v2`](https://huggingface.co/cstr/parakeet-tdt-0.6b-v2-GGUF) | FastConformer + TDT, original Open ASR Leaderboard topper | en (mixed-case + punct) | CC-BY-4.0 |
 | **parakeet** | [`nvidia/parakeet-tdt-1.1b`](https://huggingface.co/cstr/parakeet-tdt-1.1b-GGUF) | 42L FastConformer + TDT, larger English variant | en (lowercase) | CC-BY-4.0 |
@@ -208,6 +206,7 @@ from the GGUF metadata. Jump to the [TTS table](#text-to-speech-models) for the 
 | **confucius4-r2t2** | [`netease-youdao/Confucius4-R2T2`](https://huggingface.co/cstr/confucius4-r2t2-GGUF) | Qwen3-ASR-1.7B streaming fine-tune; append-only realtime session (prefix rollback) | 30 langs | NetEase Youdao Model Use License |
 | **raon-speech** | [`KRAFTON/Raon-Speech-9B`](https://huggingface.co/cstr/raon-speech-9b-GGUF) | Qwen3-Omni audio tower + adaptor + Qwen3 36L LLM (speech-to-text subset; 8 s chunks at 24 kHz) | en, ko | CC-BY-NC-4.0 (non-commercial) |
 | **rumble-2-flash** | [`Reson8/Rumble-2-Flash`](https://huggingface.co/Reson8/Rumble-2-Flash) | Qwen3-ASR 0.5B fine-tune (audio 18L + Qwen3 14L LLM, 99.6k vocab, Reson8 control tokens) | 45 | Apache-2.0 |
+| **oruk-fourier-2b** | [`oruk/oruk-fourier-2b`](https://huggingface.co/cstr/oruk-fourier-2b-GGUF) | Qwen3-ASR-1.7B English fine-tune (standard qwen3 runtime; `--backend oruk-fourier-2b -m auto --accept-license cc-by-nc-4.0`) | en | CC-BY-NC-4.0 (non-commercial) |
 | **qwen3-ja-anime** | [`jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf`](https://huggingface.co/jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf) | Qwen3-ASR-1.7B fine-tuned for Japanese anime/galgame speech | ja + 30 langs | Apache-2.0 |
 | **musci-asr** | [`Musci-research/Musci-ASR-qwen-1019`](https://huggingface.co/cstr/musci-asr-qwen-1019-GGUF) | Qwen3-ASR-1.7B GRPO fine-tune (Open ASR Leaderboard data) | 30 langs | Apache-2.0 |
 | **mega-asr** | [`zhifeixie/Mega-ASR`](https://huggingface.co/zhifeixie/Mega-ASR) | Qwen3-ASR-1.7B + merged robustness LoRA; always-on robust path | noisy / degraded speech | Apache-2.0 |
@@ -1242,6 +1241,6 @@ downloads (in that order).
 
 ## License
 
-Same as upstream whisper.cpp: **MIT**.
+Same as upstream whisper.cpp: **MIT**. [Impressum](https://crispstrobe.github.io/impressum.html)
 
 Per-model weights are covered by their respective HuggingFace model licenses (see [Supported backends](#supported-backends)). The `crispasr` binary itself links model runtimes that are mostly permissively licensed (MIT / Apache-2.0 / CC-BY-4.0 for weights).

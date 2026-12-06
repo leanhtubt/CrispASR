@@ -285,7 +285,7 @@ constexpr Entry k_registry[] = {
     // enables the prefix-rollback realtime session (CrispasrRealtimeSession).
     // Weights are under the NetEase Youdao Model Use License, not open source.
     {"confucius4-r2t2", "confucius4-r2t2-q4_k.gguf",
-     "https://huggingface.co/cstr/confucius4-r2t2-GGUF/resolve/main/confucius4-r2t2-q4_k.gguf", "~1.5 GB", nullptr,
+     "https://huggingface.co/cstr/confucius4-r2t2-GGUF/resolve/6a9aa41833f577a7a2f5d0a2ed61d8250c0c57b4/confucius4-r2t2-q4_k.gguf", "~1.5 GB", nullptr,
      nullptr, nullptr, "NetEase Youdao Model Use License (see https://huggingface.co/cstr/confucius4-r2t2-GGUF)"},
     // raon-speech (#455) — KRAFTON/Raon-Speech-9B, speech-to-text subset only
     // (Qwen3-Omni audio tower + EmbeddingAdaptor + Qwen3 36L LLM); runs on the
@@ -303,6 +303,14 @@ constexpr Entry k_registry[] = {
     {"rumble-2-flash", "rumble-2-flash-q4_k.gguf",
      "https://huggingface.co/cstr/rumble-2-flash-GGUF/resolve/main/rumble-2-flash-q4_k.gguf", "~400 MB", nullptr,
      nullptr},
+    // oruk-fourier-2b (#623) — oruk/oruk-fourier-2b, an English fine-tune of
+    // Qwen3-ASR-1.7B on the standard qwen3 runtime. F16 matches the original
+    // qwen_asr package at every stage. CC-BY-NC-4.0: NON-COMMERCIAL, so -m auto
+    // needs --accept-license cc-by-nc-4.0 (or CRISPASR_ACCEPT_LICENSE).
+    {"oruk-fourier-2b", "oruk-fourier-2b-q4_k.gguf",
+     "https://huggingface.co/cstr/oruk-fourier-2b-GGUF/resolve/5b1ecd066066739381e88173f77e1ca299ece7e6/oruk-fourier-2b-q4_k.gguf",
+     "~1.5 GB", nullptr, nullptr, nullptr,
+     "CC-BY-NC-4.0 — NON-COMMERCIAL use only (oruk/oruk-fourier-2b, https://huggingface.co/oruk/oruk-fourier-2b)"},
     // Qwen3-ASR-1.7B fine-tuned for Japanese anime/galgame speech (Apache-2.0).
     // Same architecture as qwen3-1.7b; uses the standard qwen3 backend.
     {"qwen3-ja-anime", "qwen3-asr-1.7b-ja-anime-q4_k.gguf",
@@ -848,10 +856,14 @@ constexpr Entry k_registry[] = {
     // architecture shipped in transformers' ParakeetForTDT format with a
     // base-3 packed ternary encoder; the converter dequantises it exactly
     // (--hf). Transcripts equal transformers and moondream Photon at F16,
-    // Q8_0 and Q4_K on en + de.
-    {"parakeet-redux", "parakeet-redux-q4_k.gguf",
-     "https://huggingface.co/cstr/parakeet-redux-GGUF/resolve/main/parakeet-redux-q4_k.gguf", "~402 MB", nullptr,
-     nullptr, nullptr, "CC-BY-4.0 (see https://huggingface.co/moondream/parakeet-redux)"},
+    // Q8_0 and Q4_K on en + de. The default is Q2_0 (#624): --quant q2_0 keeps
+    // the ternary codes and scales as stock ggml Q2_0, all 264 encoder matrices
+    // bit-identical to the F16 dequantisation, transcripts identical to F16;
+    // 217 MB instead of 402 MB for Q4_K.
+    {"parakeet-redux", "parakeet-redux-q2_0.gguf",
+     "https://huggingface.co/cstr/parakeet-redux-GGUF/resolve/da54375705b594a5b8bedc0d36b75f068bd66e12/"
+     "parakeet-redux-q2_0.gguf",
+     "~217 MB", nullptr, nullptr, nullptr, "CC-BY-4.0 (see https://huggingface.co/moondream/parakeet-redux)"},
     // fluid-speech-pro (#595) — FluidVoice-Labs/fluid-speech-pro: parakeet-tdt-0.6b-v3
     // plus one FrameCleaner block after subsampling (encoder.fv_insert.*, run by
     // the parakeet runtime when present). Converted from the .nemo; F16/Q8_0
@@ -2119,8 +2131,8 @@ std::string strip_known_quant_suffix(const std::string& filename) {
     const size_t stem_end = filename.size() - dot.size();
     const std::string stem = filename.substr(0, stem_end);
     static const char* k_known_quants[] = {
-        "-q2_k", "-q3_k", "-q4_0", "-q4_1", "-q4_k", "-q4_k_m", "-q5_0",
-        "-q5_1", "-q5_k", "-q6_k", "-q8_0", "-f16",  "-bf16",
+        "-q2_0", "-q2_k", "-q3_k", "-q4_0", "-q4_1", "-q4_k", "-q4_k_m",
+        "-q5_0", "-q5_1", "-q5_k", "-q6_k", "-q8_0", "-f16",  "-bf16",
     };
     for (const char* q : k_known_quants) {
         const std::string suffix = q;
@@ -2143,8 +2155,8 @@ std::string apply_quant_to_filename(const std::string& filename, const std::stri
     const size_t stem_end = filename.size() - dot.size();
     const std::string stem = filename.substr(0, stem_end);
     static const char* k_known_quants[] = {
-        "-q2_k", "-q3_k", "-q4_0", "-q4_1", "-q4_k", "-q4_k_m", "-q5_0",
-        "-q5_1", "-q5_k", "-q6_k", "-q8_0", "-f16",  "-bf16",
+        "-q2_0", "-q2_k", "-q3_k", "-q4_0", "-q4_1", "-q4_k", "-q4_k_m",
+        "-q5_0", "-q5_1", "-q5_k", "-q6_k", "-q8_0", "-f16",  "-bf16",
     };
     for (const char* q : k_known_quants) {
         const std::string suffix = q;

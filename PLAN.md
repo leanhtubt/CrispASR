@@ -1,4 +1,149 @@
-### TheWhisper standard-checkpoint CPU qualification — active (2026-12-02)
+### NOW — v0.8.56 release candidate
+
+- Branch `release/v0.8.56-candidate` from `77f83e417`. Reproduce the two
+  extended TTS failures, decide the R2T2 managed default using the pinned
+  benchmarks, then validate the versioned candidate and native/wheel assets.
+  Publish only after the release checks pass. Preserve the existing GPU
+  qualification runs and report any device-specific evidence gaps.
+
+### NOW — explicitly requested single Kaggle CUDA v3 retry
+
+- Existing ASR owner. User requested one more GPU attempt after version2
+  remained QUEUED for almost8h. Fresh account snapshot:0running,1queued,
+  0unknown among30 recent sessions; about15GPUh remaining,0reserved.
+  Save version2 logs/files before push. Same provider slug, VERSION/output
+  namespace v3 only; same pinned e361 runtime/model/two clips/gates. No
+  selector/device fishing, model matrix, publication or CPU-job retry.
+  Public metadata lacks session ID required by cancellation endpoint, web
+  metadata access403; no cancellation was sent to an unverified ID. Existing
+  version2 cancellation is UNCONFIRMED; requested one retry fits2-session cap.
+
+- Version3 acceptedONCE at source2e1009d4f, finalpure12/12/privacy5/5PASS.
+  Version-specific14:08:55UTC readback: v2QUEUED andv3QUEUED/failure-null;
+  pulledv3SHA8da3f856...exactmatch. No CUDA execution proof. Prior2 is not
+  confirmed cancelled; no further submit/selector/account change.
+  [Actual protocol/state](docs/validation/whisper-cuda-qualification-20261203.md).
+
+### NOW — #615 actual CTest-summary repair / Linux artifact audit
+
+- Existing ASR owner, branch `validate/server-cpu-release-20261204-r2`.
+  Run47284854658 at c0f125b7b built CPU CLI and passed actual #617 CTest1/1,
+  then wrapper rejected new CTest summary `100% tests passed out of 1`.
+  HTTP/model cases UNRUN. Preserve failure/artifact15819367591; repair only
+  demonstrated summary-parser defect, add rejecting controls, one corrected
+  exact-source acceptance dispatch. No package rebuild:47284943826 PASSED,
+  artifact15816454815 ready for actual static/loader/notice audit. No models
+  or heavy build locally; GPU remains separate pending scope.
+
+- Parser repair sourcef0b18d9f1 pushed normally; corrected acceptance
+  [47345251383](https://github.com/CrispStrobe/CrispASR/actions/runs/47345251383)
+  dispatchedONCE/QUEUED. Final pure11/11/privacy5/5PASS, no runtime proof yet.
+  Linux candidate artifact15816454815 auditedPASS:7ELF closure/$ORIGIN,
+  GLIBC<=2.35, notices exactsource, CLIversion/help and quantizer usage start.
+  No model inference, package rebuild or publication.
+  [Terminal results, hashes and limits](docs/validation/cpu-release-preparation-20261204.md).
+
+### NOW — CPU server cancellation / release preparation (2026-12-04)
+
+- Owner: existing ASR lane, branch `validate/server-cpu-release-20261204`.
+  User authorized targeted #615 CPU acceptance and release preparation.
+  Reuse existing cancellation implementation; qualify actual HTTP disconnect,
+  long-form boundary, skipped diarization and subsequent worker reuse with
+  pinned Parakeet/Sortformer inputs on one GitHub CPU job. Internal Parakeet
+  decode is one server slice: no instantaneous/backend-internal stop claim.
+  Heavy CPU queue empty at admission. No local native/model build; preserve
+  user.slice5GiB/1GiB reserve. No new models or performance matrix.
+  Refresh draft v0.8.56 packaging/readiness from code and existing evidence;
+  no version bump/tag/publication. Existing Kaggle version2 stays queued;
+  no duplicate GPU attempt. Claim precedes acceptance-script changes.
+
+- Exact source `c0f125b7b7fa05d2af2cc65b81c02a1d5da7ac38` pushed normally.
+  CPU acceptance47284854658 and Linux-only empty-tag packaging47284943826
+  dispatchedONCE, queued/no allocated runner or steps at readback. Pure8/8,
+  privacy5/5, syntax/diffPASS; native/HTTP/#617/package proof remainsUNRUN.
+  Follow-up: Linux job144879249004 now running Build after checkout/depsPASS;
+  no package artifact yet. CPU HTTP job stillQUEUED/steps[]. Fresh Kagglev2
+  read07:04UTC stillQUEUED/failure-null; no new run or unchanged controls.
+  [Actual scope, source hashes and remaining gates](docs/validation/cpu-release-preparation-20261204.md).
+
+### NOW — bounded Whisper CUDA qualification (2026-12-03)
+
+- Owner: existing ASR lane. User requested testing per sibling Kaggle guide.
+  Prepare one legitimate native CUDA test of merged e361fa2b7 using the existing
+  pinned F16 model and JFK/Korean original-reference fixtures. No conversion,
+  quantization, benchmark matrix or publication. Keep the existing CPU gates.
+  Require actual GPU compute evidence separately for logits, CLI and Session.
+  Existing old GPU array audit is a separate queued control, not runtime proof.
+  Final source/guard/witness controls12/12 PASS retained, not rerun. Native
+  CUDA kernelv1 was submittedONCE; December4 statusCANCEL_ACKNOWLEDGED with
+  null failure message. Preserved version1 log0bytes/output0files; execution
+  and cancellation reason unknown. CUDA runtime remainsUNPROVEN. Need actual
+  provider cancellation cause/execution evidence before repair; no unchanged
+  retry, duplicate run, watcher or publication.
+  December4 renewed user request: fresh30-session snapshot terminal, no
+  running/queued/unknown and~15h quota remaining admitsONE version2 attempt.
+  Only VERSION/output namespace changes, same pinned runtime/model/gates.
+  Version2 ACCEPTED at sourceaae4d3c82; readbackQUEUED/failure-null, uploaded
+  SHAb2453b99...exactmatch. New version pure12/12/privacy5/5PASS; CUDA pending.
+  [Protocol/actual state](docs/validation/whisper-cuda-qualification-20261203.md).
+
+### Whisper audio-padding repair — CPU pass, PR625 draft validation pending
+
+- Owner: existing ASR lane; [draft PR625](https://github.com/CrispStrobe/CrispASR/pull/625).
+  Four logical K/V lengths now exclude unmasked
+  physical padding while retaining padded storage/offsets and FA defaults.
+  Producer47101165606 and consumer47102800791 at d74094353 pass both clips'
+  logits/CLI/Session; CPU operator run47118018328 passes2/2 tests. See
+  [source, evidence and remaining scope](docs/validation/whisper-audio-padding-20261203.md).
+  Minimal review branch is based on current main892936099; qualified runtime
+  files/ggml pin and operator source hashes match. Normal exact-head PR CI,
+  GPU/Metal/performance and publication remain unproven/held.
+
+
+- Historical first converter-repair attempt (superseded by the padding result):
+  frozen source6486d6f8 on
+  `qualify/623-precision-20261203` and use the exact two-clip
+  [requalification plan](docs/validation/thewhisper-623-requalification-plan.md).
+  User approved the explicit two-phase queue exception. Producer47048610521,
+  job144054539821, source6486d6f8, PASSED with complete artifact15693267104.
+  Independent reference/manifest/EOS audit passed; new model8f2db078...13383d3,
+  declared1624575106bytes. Actualnewbias samplematches1280sourceF32valuesexactly.
+  Same-head consumer47057549713/job144084624777 completedFAILURE: English
+  logits/CLI/SessionPASS; KoreanlogitsFAIL, KoreanCLI/SessionUNRUN. Preserve
+  that failed source648 control alongside the later passing padding repair.
+  Existing extended47023942208 snapshot has137 jobs:61 success,
+  2 active,74 queued (full job inventory; run-level status alone was incomplete).
+  Preserve that matrix. The explicit exception covers this producer and its
+  conditional same-head consumer; old GPU audit stays separate.
+
+- 2026-12-03 root claim: with provider queues still occupied, perform a bounded
+  byte audit of the old converted artifact and one source tensor. Read only
+  a capped compressed prefix and the pinned safetensors header/conv1 bias;
+  do not download/load a full model or run inference. Establish whether the
+  actual candidate bytes exhibit the repaired F32-rounding defect before any
+  numerical-cause claim.
+  Completed: all1,280 actual conv1-bias values in the old F32-designated payload
+  exactly match source rounded through F16, with maximum error0.0001047849655.
+  The repaired real NumPy loop preserves original source bytes. Read4.2MB
+  archive/74KB source, no full model or runtime. Three parser/comparison controls
+  pass; [scoped result](docs/validation/thewhisper-tensor-prefix-20261203.json).
+  This proves candidate conversion damage, not the Korean gate's runtime fix.
+
+- 2026-12-03 root claim: source inspection confirms the converter unconditionally
+  rounds tensor data to F16 before choosing F32 output. Repaired the cast
+  branch; actual-loop IEEE mock baseline2FAIL/2PASS becomes4/4PASS. Existing
+  F16 input/output controls pass. CTest/exact-head CI/framework/model conversion
+  remain UNRUN. This deterministic serialization defect does not establish a
+  fix for the Korean mismatch. Existing GPU audit still QUEUED at04:42:41UTC
+  with no failure message; no new model/provider run or re-push. See
+  [precision repair](docs/validation/whisper-converter-precision-20261203.md).
+- Follow-up actual NumPy1.26.4 component check: official cp312 wheel size/SHA
+  verified and extracted into task isolation; no shared environment change or
+  compile. The actual converter loop with NumPy reproduces2FAIL/2PASS before
+  the repair and4/4PASS after; updated default pure controls also4/4PASS.
+  Same four cases, no Torch/model execution. Added an opt-in real NumPy mode;
+  full model conversion/qualification and exact-head CI remain UNRUN. Existing
+  provider queues prevent another heavy submission; do not duplicate jobs.
 
 - Continue #623's first candidate from docs-only checkpoint `db57a6061`.
   Pin `TheStageAI/thewhisper-large-v3-turbo` revision
@@ -44,7 +189,9 @@
   audit in `tools/kaggle/thewhisper-623-logit-audit/`, with direct pinned evidence
   retrieval and the existing credential dataset. No new evidence dataset,
   model, native build or threshold waiver. AST/CPU controls pass; publication
-  and actual CUDA audit are pending. Preserve the failed Korean result.
+  succeeded: version1 accepted, uploaded script hash93dba311...e3e8c1d verified
+  by pull. Initial state QUEUED; actual CUDA report pending. Five privacy checks
+  and actual bounded acquisition pass. Preserve the failed Korean result.
 - Planned gates: immutable source/model/audio/tokenizer hashes, converted-binary/header
   integrity, same-mel/prefill first-step logits (cosine and scale), decoded-output
   match through CLI and session C ABI. Two public fixtures only; no model/quant

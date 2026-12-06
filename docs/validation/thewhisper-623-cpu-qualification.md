@@ -102,6 +102,15 @@ alone remain unrun. The earlier attribution was incorrect.
 
 ## GPU audit preparation
 
+Independent source work subsequently found and repaired premature F16 rounding
+in F32 converter outputs. The [precision repair](whisper-converter-precision-20261203.md)
+has a retained failing baseline and4/4 passing bounded controls; actual model
+requalification remains unrun. The queued audit uses the original retained
+artifacts and cannot validate the repaired converter.
+The same four controls also pass using an isolated, SHA-verified NumPy1.26.4
+wheel matching the producer pin; its actual-loop baseline reproduces2FAIL/2PASS.
+That adds NumPy casting/file-write proof without any Torch/model execution.
+
 The sibling Kaggle guide was read in full. An offline CPU route was prepared
 but never published; the user subsequently explicitly requested one GPU kernel
 with network access. The [GPU audit source and delivery contract](../../tools/kaggle/thewhisper-623-logit-audit/README.md)
@@ -115,7 +124,15 @@ stdlib calculations, requires agreement with the retained failed run, and keeps
 the original thresholds. This is retained-array CUDA evidence, not execution of
 the ASR CUDA backend. No model, conversion or native build runs in this kernel.
 Preinstalled-torch/P100 incompatibility is an explicit blocker, with no hardware
-lottery/re-push loop. Publication/runtime outcome remains pending below.
+lottery/re-push loop. GPU audit version1 was accepted by Kaggle and its uploaded source was pulled
+back and hash-verified: `93dba311b8a46296201bb7867e7c324591e2bec8a22e5e0bc4b198170e3e8c1d`.
+Checkpoint `4b08f8d7d` is pushed on main. Initial provider status is QUEUED;
+latest direct status at2026-12-03T04:42:41Z is QUEUED with
+`failureMessage=null`; this is not runtime proof or a diagnosed quota issue.
+Final AST/import/JSON checks, two pure numeric
+controls, both retained-array recomputations, six downloader mocks and an actual
+bounded acquisition pass. Five privacy checks pass unskipped. No re-push loop;
+await this version's actual terminal report before any new action.
 
 Local prerequisites:16 pure controls pass; the actual C++ probe passes single-TU
 syntax; all5 privacy checks pass unskipped. These do not establish model parity.

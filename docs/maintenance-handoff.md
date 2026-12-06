@@ -1,3 +1,31 @@
+# Current terminal follow-up — CPU package passed, acceptance repaired
+
+First CPU acceptance47284854658 built successfully and ran actual #617
+CTest1/1 PASS, then wrapper rejected new CTest summary wording. It failed
+before models/HTTP; retain that failure. Minimal parser fixf0b18d9f1 has
+11/11 pure controlsPASS and one corrected run47345251383QUEUED.
+Linux dryrun47284943826 PASSED at c0f125b7b; artifact15816454815 passed
+actual dependency/notices/loader/version/help audit. No package model
+inference or publication. See [current receipt](validation/cpu-release-preparation-20261204.md).
+Older queued snapshots below are retained history, not current disposition.
+
+# Current December4 handoff — supersedes older pending Whisper claims
+
+Whisper PR625 is merged, producer/consumer both original-reference clips and
+operator2/2 CPU tests passed; the old Korean failure below is retained history,
+not current CPU disposition. Actual CUDA qualification provider version2 is
+queued/unproven. Do not restart the old converter diagnosis or duplicate GPU
+work. See [CPU release preparation](validation/cpu-release-preparation-20261204.md)
+and [CUDA state](validation/whisper-cuda-qualification-20261203.md).
+
+User authorized real CPU #615 acceptance and release preparation. Exact-source
+run47284854658 and Linux-only empty-tag package dryrun47284943826 are queued
+at c0f125b7b; no actual native/runtime/package pass claimed. Final package
+inspection and future exact-tag/platform checks remain required. VERSION
+0.8.55, draft0.8.56; no tag/publication. No new model port or baseline change.
+The following December2/3 material is historical context; its source snapshots
+and failures remain preserved.
+
 # Fresh-agent maintainer handoff — updated 2026-12-02
 
 Read `AGENTS.md`, the full sibling development guide when present, and ignored
@@ -53,6 +81,19 @@ or published by this preparation.
   reimplementing those surfaces.
 
 ## Bounded next actions
+
+The December3 [Whisper converter precision repair](validation/whisper-converter-precision-20261203.md)
+removes premature half rounding from F32 output. Its failed baseline and4/4
+passing pure controls are retained. Framework/model conversion and exact-head
+CI remain unrun; the Korean qualification failure is not claimed fixed.
+The single retained-array GPU audit remains submitted; do not duplicate it.
+An isolated follow-up with the producer's pinned NumPy1.26.4 now reproduces the
+same failed baseline and4/4 passing repaired controls using actual NumPy arrays
+and file writes. This is component serialization proof, not Torch/model conversion.
+The [actual tensor byte audit](validation/thewhisper-tensor-prefix-20261203.json)
+also confirms all1,280 F32 conv1-bias values in the old candidate were rounded
+through F16; the repaired real NumPy loop preserves the source tensor exactly.
+This bounded sample does not establish the Korean runtime fix or full-model parity.
 
 1. Review the prepared release notes and [readiness report](validation/release-readiness-20261202.md),
    then follow exact-version/target/assets gates before publication. No version

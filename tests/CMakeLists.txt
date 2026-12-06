@@ -5279,7 +5279,7 @@ catch_discover_tests(test-kv-quant-roundtrip
 # PR #410: Chatterbox passes a per-layer KV-cache view directly to
 # flash_attn_ext. Pin both the non-zero layer offset and output equivalence to
 # the former materialized-contiguous path without requiring a model download.
-add_executable(test-flash-attn-kv-view test-flash-attn-kv-view.cpp)
+add_executable(test-flash-attn-kv-view test-flash-attn-kv-view.cpp test-whisper-attention-padding.cpp)
 target_include_directories(test-flash-attn-kv-view PRIVATE
     ${PROJECT_SOURCE_DIR}/ggml/include
 )
@@ -5288,8 +5288,8 @@ target_link_libraries(test-flash-attn-kv-view PRIVATE
     ggml ggml-base crispasr_link_ggml_cpu
 )
 catch_discover_tests(test-flash-attn-kv-view
-    TEST_SPEC "[unit][chatterbox][attention]"
-    PROPERTIES LABELS "unit;chatterbox"
+    TEST_SPEC "[unit][chatterbox][attention],[unit][whisper][attention]"
+    PROPERTIES LABELS "unit;chatterbox;attention"
 )
 
 # ─── test-core-adaln — core/adaln.h AdaLN-Zero modulation (ggml graph) ────────
@@ -7071,6 +7071,17 @@ if(Python3_Interpreter_FOUND AND UNIX)
     set_tests_properties(cann-nz-cache-lifecycle PROPERTIES LABELS "unit;cann" TIMEOUT 60)
 endif()
 
+# #624: Redux base-3 ternary -> ggml Q2_0 packing. The converter round-trips
+# skip without a Q2_0-capable gguf-py; the wire-layout checks need numpy and
+# pytest, and the test reports skipped (77) where either is missing.
+if(Python3_Interpreter_FOUND)
+    add_test(NAME parakeet-redux-q2
+             COMMAND ${Python3_EXECUTABLE} -B -c
+                     "import importlib.util as u, sys; sys.exit(77) if not all(u.find_spec(m) for m in ('numpy', 'pytest')) else None; import pytest; sys.exit(pytest.main(['-q', '-p', 'no:cacheprovider', sys.argv[1]]))"
+                     ${PROJECT_SOURCE_DIR}/tests/test_parakeet_redux_q2.py)
+    set_tests_properties(parakeet-redux-q2 PROPERTIES LABELS "unit;parakeet" TIMEOUT 300 SKIP_RETURN_CODE 77)
+endif()
+
 # Stateful production-runtime regressions for the post-v0.8.49 audit.
 # These sources include the runtime TU to access its internal graph builders;
 # they deliberately do not link a second copy of the corresponding backend.
@@ -7305,6 +7316,18 @@ if(Python3_EXECUTABLE AND CRISPASR_BUILD_EXAMPLES)
     endforeach()
 endif()
 if(Python3_EXECUTABLE)
+    add_test(NAME whisper-cuda-kernel-controls
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_whisper_cuda_kernel.py -v)
+    set_tests_properties(whisper-cuda-kernel-controls PROPERTIES LABELS "unit;ci" TIMEOUT 30)
+    add_test(NAME server-disconnect-acceptance-controls
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_server_disconnect_acceptance_controls.py -v)
+    set_tests_properties(server-disconnect-acceptance-controls PROPERTIES LABELS "unit;ci" TIMEOUT 30)
+    add_test(NAME thewhisper-tensor-probe-controls
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_thewhisper_tensor_probe.py -v)
+    set_tests_properties(thewhisper-tensor-probe-controls PROPERTIES LABELS "unit;ci" TIMEOUT 30)
+    add_test(NAME whisper-converter-precision
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_whisper_converter_precision.py -v)
+    set_tests_properties(whisper-converter-precision PROPERTIES LABELS "unit;ci" TIMEOUT 30)
     add_test(NAME thewhisper-acceptance-controls
         COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_thewhisper_acceptance_checks.py -v)
     set_tests_properties(thewhisper-acceptance-controls PROPERTIES LABELS "unit;ci" TIMEOUT 30)
