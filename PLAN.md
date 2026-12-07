@@ -1,3 +1,17 @@
+### FireRedASR2-AED CTC output and GPU greedy decoder (#627)
+
+- Claim `fix/firered-asr-627-20261206`. Expose the auxiliary frame logits via
+  the existing Session API, clarify the external aligner requirement, and
+  qualify a greedy GPU decoder with unchanged beam search behavior. Run unit
+  and real-model acceptance checks.
+
+- Local acceptance passed with 7 unit cases and the Q8_0 GGUF on Apple M1.
+  Python Session matched transcripts on Mandarin and JFK in CPU and Metal
+  modes and returned 326 × 8667 and 275 × 8667 CTC scores. The CLI matched
+  greedy transcripts with and without decoder offload and exercised beam
+  size 3. The Mandarin decoder stage took 4.99 s before offload and 1.57 s
+  with Metal. Windows CUDA acceptance remains open.
+
 ### NOW — v0.8.56 release candidate
 
 - Branch `release/v0.8.56-candidate` from `77f83e417`. Reproduce the two
@@ -5,6 +19,14 @@
   benchmarks, then validate the versioned candidate and native/wheel assets.
   Publish only after the release checks pass. Preserve the existing GPU
   qualification runs and report any device-specific evidence gaps.
+
+### R2T2 offline greedy decoding ends inside the language header
+
+- The pinned Q4_K model ended the automatic JFK decode after the
+  `language` token. The CLI now retries an incomplete header once at
+  `<asr_text>`. All five CPU and six Metal Q4_K cases passed, including
+  explicit language, Mandarin, silence, and noise. The Metal beam control
+  passed. The Q8_0 JFK control produced text on its first decode.
 
 ### NOW — explicitly requested single Kaggle CUDA v3 retry
 
@@ -67,6 +89,9 @@
   [Actual scope, source hashes and remaining gates](docs/validation/cpu-release-preparation-20261204.md).
 
 ### NOW — bounded Whisper CUDA qualification (2026-12-03)
+
+- The pinned Colab T4 run passed both clips' CUDA logits, CLI, and Python
+  Session checks. [Acceptance receipt](docs/validation/whisper-cuda-qualification-20261203.md#december-5-colab-t4-acceptance).
 
 - Owner: existing ASR lane. User requested testing per sibling Kaggle guide.
   Prepare one legitimate native CUDA test of merged e361fa2b7 using the existing
@@ -1482,3 +1507,9 @@ array metrics reproduce both outcomes; English transcripts independently match.
 User explicitly requested one network-enabled GPU kernel. Prepared CUDA/CPU
 retained-array audit with pinned artifacts and existing credential dataset; no
 model or native build. No threshold/pin/feature waiver. Runtime result pending.
+
+### Whisper short DTW windows and VAD state reuse
+
+- Recovered the short-window alignment and parallel VAD state fixes from the
+  October validation branches. The 15 model-free timeline tests pass,
+  including one- to four-frame DTW windows and offsets beyond available audio.
