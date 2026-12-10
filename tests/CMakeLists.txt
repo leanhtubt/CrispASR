@@ -3802,6 +3802,22 @@ catch_discover_tests(test-ngram-loop-fix-cjk
     PROPERTIES LABELS "unit;ngram-loop;cjk"
 )
 
+# ─── test-utterance-stream — utterance streaming for offline backends (stream kind 4):
+# VAD utterances, partials, commits at word boundaries (src/core/utterance_stream.h).
+add_executable(test-utterance-stream
+    test-utterance-stream.cpp
+)
+target_include_directories(test-utterance-stream PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-utterance-stream PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-utterance-stream
+    TEST_SPEC "[utterance-stream]"
+    PROPERTIES LABELS "unit"
+)
+
 # ─── test-cohere-v2-align — label-id CTC forced alignment (Cohere Transcribe 2 word timestamps)
 add_executable(test-cohere-v2-align
     test-cohere-v2-align.cpp
@@ -3850,6 +3866,23 @@ target_link_libraries(test-vad-failover PRIVATE
 catch_discover_tests(test-vad-failover
     TEST_SPEC "[vad-failover]"
     PROPERTIES LABELS "unit;vad-failover"
+)
+
+# ─── test-core-dither — deterministic Gaussian dither for feature front ends
+# (core/dither.h; issue #643: without it digital silence reached Cohere
+# Transcribe 2 as an all-zero input and was transcribed as a looping sentence).
+add_executable(test-core-dither
+    test-core-dither.cpp
+)
+target_include_directories(test-core-dither PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-core-dither PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-core-dither
+    TEST_SPEC "[dither]"
+    PROPERTIES LABELS "unit"
 )
 
 # ─── test-vad-keywords — --help and the resolver are two hand-maintained lists
@@ -4416,7 +4449,12 @@ catch_discover_tests(test-speaker-identity
 # cloning backend as <voice-dir>/<name>.wav + <name>.txt, the same clone
 # reference `--voice <path> --ref-text` gives it, and the same file the consent
 # gate hashed. Temp files + a fake backend; no model.
-add_executable(test-voice-dir-reference test-voice-dir-reference.cpp)
+# Include the #634 model-free test of the actual Kokoro adapter in this target
+# (same frontend includes and link dependencies, no new model downloads).
+add_executable(test-voice-dir-reference
+    test-voice-dir-reference.cpp
+    test-kokoro-voice-switch.cpp
+)
 target_include_directories(test-voice-dir-reference PRIVATE
     ${PROJECT_SOURCE_DIR}/include
     ${PROJECT_SOURCE_DIR}/examples
@@ -6115,6 +6153,15 @@ add_test(NAME test-server-tts
 set_tests_properties(test-server-tts PROPERTIES
     LABELS "live;server;tts"
     TIMEOUT 600)
+
+# ─── #634: Kokoro GGUF voice switching on a single HTTP server.
+add_test(NAME test-server-kokoro-voices
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test-server-kokoro-voices.py
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+set_tests_properties(test-server-kokoro-voices PROPERTIES
+    LABELS "live;server;tts;kokoro"
+    TIMEOUT 1500
+    SKIP_RETURN_CODE 77)
 
 # ─── test-server-progress — live: GET /progress contract (#408): idle -1,
 # busy with 0..100 during a running job, reset after, and auth-gated like the

@@ -2522,6 +2522,35 @@ class Session(SessionExtras):
         if rc != 0:
             raise RuntimeError(f"set_source_language failed (rc={rc})")
 
+    def set_word_timestamps(self, enabled: bool) -> None:
+        """Word timestamps on (default) or off. Cohere Transcribe 2 skips its
+        timestamp heads and forced alignment when off, which saves time when
+        only the text is needed; segments then carry no words. Other backends
+        ignore it.
+        """
+        if not hasattr(self._lib, "crispasr_session_set_word_timestamps"):
+            raise RuntimeError("set_word_timestamps is not present in this libcrispasr build")
+        self._lib.crispasr_session_set_word_timestamps.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self._lib.crispasr_session_set_word_timestamps.restype = ctypes.c_int
+        rc = self._lib.crispasr_session_set_word_timestamps(self._handle, 1 if enabled else 0)
+        if rc != 0:
+            raise RuntimeError(f"set_word_timestamps failed (rc={rc})")
+
+    def set_transcript_mode(self, mode: str) -> None:
+        """Sticky transcript mode. Cohere Transcribe 2: ``"verbatim"`` (default,
+        keeps fillers and repetitions) or ``"clean"``. Empty string restores the
+        default. Other backends ignore it.
+        """
+        if not hasattr(self._lib, "crispasr_session_set_transcript_mode"):
+            raise RuntimeError("set_transcript_mode is not present in this libcrispasr build")
+        self._lib.crispasr_session_set_transcript_mode.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        self._lib.crispasr_session_set_transcript_mode.restype = ctypes.c_int
+        rc = self._lib.crispasr_session_set_transcript_mode(self._handle, mode.encode("utf-8"))
+        if rc == -2:
+            raise ValueError(f"unknown transcript mode {mode!r} (expected 'verbatim' or 'clean')")
+        if rc != 0:
+            raise RuntimeError(f"set_transcript_mode failed (rc={rc})")
+
     def set_target_language(self, lang: str) -> None:
         """Sticky target-language. When set ≠ source on canary/cohere, the
         backend emits a translation. For whisper, pair with
@@ -3247,7 +3276,28 @@ class Session(SessionExtras):
             )
             if rc < 0:
                 raise RuntimeError(f"stream_get_text failed (rc={rc})")
-            return {"text": buf.value.decode("utf-8"), "t0": t0.value, "t1": t1.value, "counter": counter.value}
+            raw = buf.value
+            cb = self.committed_bytes()
+            return {
+                "text": raw.decode("utf-8"),
+                "t0": t0.value,
+                "t1": t1.value,
+                "counter": counter.value,
+                # utterance streams (stream kind 4): characters of "text" that are committed; the rest is the
+                # current partial whose last words may still change. -1 when the stream does not track it.
+                "committed": len(raw[:cb].decode("utf-8", "ignore")) if 0 <= cb <= len(raw) else -1,
+            }
+
+        def committed_bytes(self) -> int:
+            """Utterance streams (stream kind 4): bytes at the start of the text that are committed and
+            will not change; the rest is the current partial. -1 when the stream does not track it."""
+            if self._closed:
+                raise RuntimeError("stream is closed")
+            if not hasattr(self._lib, "crispasr_stream_get_committed_bytes"):
+                return -1
+            self._lib.crispasr_stream_get_committed_bytes.argtypes = [ctypes.c_void_p]
+            self._lib.crispasr_stream_get_committed_bytes.restype = ctypes.c_int64
+            return int(self._lib.crispasr_stream_get_committed_bytes(self._handle))
 
         def flush(self) -> None:
             """Finalise any remaining buffered audio."""

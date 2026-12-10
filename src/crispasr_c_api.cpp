@@ -16,7 +16,8 @@
 #include "core/win_compat.h"
 #include "core/arch_backend_map.h" // #335: general.architecture → backend table, SHARED with the CLI
 #include "core/backend_aliases.h"
-#include "core/gap_fill_policy.h" // #605: gap-fill policy, SHARED with the CLI
+#include "core/gap_fill_policy.h"  // #605: gap-fill policy, SHARED with the CLI
+#include "core/utterance_stream.h" // stream kind 4: VAD utterances over offline backends
 #include "core/parakeet_gguf.h"
 #include "core/bpe.h"
 #include "core/utf8.h"
@@ -1146,6 +1147,8 @@ struct crispasr_stream {
     int64_t decode_counter = 0;
 
     double stream_time_s = 0.0; // total audio fed, in seconds
+    // Utterance streams (kind 4): bytes of out_text that are committed and will not change; -1 = not tracked.
+    int64_t committed_bytes = -1;
 
     // PLAN #62c — opaque kyutai_stt_stream*; when set, all crispasr_stream_*
     // functions route to the kyutai backend instead of whisper. Mutually
@@ -1496,6 +1499,13 @@ CA_EXPORT int crispasr_stream_get_text(crispasr_stream* s, char* out_text, int o
     if (out_counter)
         *out_counter = s->decode_counter;
     return (int)s->out_text.size();
+}
+
+// Bytes at the start of the text from crispasr_stream_get_text that are committed and will
+// not change any more (utterance streams, kind 4); the rest is the current partial.
+// -1 when the stream does not distinguish committed from partial text.
+CA_EXPORT int64_t crispasr_stream_get_committed_bytes(crispasr_stream* s) {
+    return s ? s->committed_bytes : -1;
 }
 
 /// Force a decode on whatever audio is currently buffered, regardless of
@@ -1998,6 +2008,8 @@ struct crispasr_session {
     // capabilities matrix items that were previously CLI-only). Per-call
     // args still win when supplied; these are the fallback.
     std::string source_language; // canary/cohere/voxtral source-lang hint
+    std::string transcript_mode; // "" = backend default; Cohere Transcribe 2: "verbatim" | "clean"
+    bool word_timestamps = true; // backends whose word times cost extra work (Cohere Transcribe 2) skip them when false
     std::string target_language; // canary/cohere/voxtral target-lang (≠ source ⇒ translate)
     // #329: the language a voice-cloning REFERENCE clip is spoken in. Distinct
     // from source_language, which for TTS already serves as the output-language
@@ -7714,12 +7726,13 @@ static crispasr_session_result* transcribe_single(crispasr_session* s, const flo
 #ifdef CA_HAVE_COHERE_V2
     if (s->backend == "cohere_v2" && s->cohere_v2_ctx) {
         // One language (or "auto": the model detects it but doesn't report it); per-call wins, sticky next.
-        // Transcript mode is the model's default (verbatim) until a session setter exists.
+        // Transcript mode: crispasr_session_set_transcript_mode ("" = the model's default, verbatim).
         const std::string src = lang_set ? lang : s->source_language;
         if (s->beam_size_explicit)
             cohere_v2_set_beam_size(s->cohere_v2_ctx, s->beam_size);
-        cohere_v2_result* cr =
-            cohere_v2_transcribe_ex(s->cohere_v2_ctx, pcm, n_samples, src.empty() ? nullptr : src.c_str(), nullptr);
+        cohere_v2_result* cr = cohere_v2_transcribe_with_timestamps(
+            s->cohere_v2_ctx, pcm, n_samples, src.empty() ? nullptr : src.c_str(),
+            s->transcript_mode.empty() ? nullptr : s->transcript_mode.c_str(), s->word_timestamps);
         if (!cr) {
             delete r;
             return nullptr;
@@ -11915,6 +11928,24 @@ CA_EXPORT int crispasr_session_set_hotwords(crispasr_session* s, const char* hot
         }
     }
 #endif
+#ifdef CA_HAVE_COHERE_V2
+    // Cohere Transcribe 2: the same trie, biasing greedy decoding (an empty list clears it).
+    if (s->cohere_v2_ctx) {
+        std::vector<std::string> hw_strings;
+        std::istringstream iss(s->hotwords);
+        std::string token;
+        while (std::getline(iss, token, ',')) {
+            size_t start = token.find_first_not_of(" \t");
+            size_t end = token.find_last_not_of(" \t");
+            if (start != std::string::npos)
+                hw_strings.push_back(token.substr(start, end - start + 1));
+        }
+        std::vector<const char*> ptrs;
+        for (auto& w : hw_strings)
+            ptrs.push_back(w.c_str());
+        cohere_v2_set_hotwords(s->cohere_v2_ctx, ptrs.data(), (int)ptrs.size(), s->hotwords_boost);
+    }
+#endif
 
     // For LLM backends, hotwords are injected into the ask prompt at
     // transcribe time. The stored string is consumed in the transcribe
@@ -11999,6 +12030,50 @@ CA_EXPORT void crispasr_session_translate_text_free(char* text) {
 
 // 0: unavailable, 1: rolling windows, 2: persistent model caches,
 // 3: text-prefix streaming (re-encodes accumulated audio).
+// Stream kind 4 (utterance stream) needs a backend that transcribes speech. ASR is
+// implied by the absence of the non-recognition verbs in the capability table.
+static bool session_is_offline_asr(const crispasr_session* s) {
+    if (!s || s->backend.empty())
+        return false;
+    const std::string runtime = core_backend::canonical_runtime_name(s->backend);
+    for (int i = 0; i < core_backend_caps::k_backend_caps_count; ++i) {
+        const auto& e = core_backend_caps::k_backend_caps[i];
+        if (runtime != e.name)
+            continue;
+        const std::string caps = std::string(",") + e.caps_csv + ",";
+        for (const char* verb : {",tts,", ",separate,", ",piano,", ",tab,", ",pitch,", ",chords,", ",beats,"})
+            if (caps.find(verb) != std::string::npos)
+                return false;
+        return true;
+    }
+    return false;
+}
+
+// One transcription for the utterance stream: the same path as
+// crispasr_session_transcribe_lang, minus the segment callbacks (partials would
+// fire them several times per utterance). Words are seconds relative to `pcm`.
+static bool session_transcribe_for_stream(crispasr_session* s, const std::string& lang, const float* pcm, int n,
+                                          core_utt_stream::Result& out) {
+    const char* l = lang.empty() ? nullptr : lang.c_str();
+    if (!session_language_satisfiable(s, l))
+        return false;
+    crispasr_session_result* r = transcribe_autochunk(s, pcm, n, l);
+    if (!r)
+        return false;
+    apply_session_hygiene(r, !s->hygiene_defer_merge);
+    apply_session_punc_model(s, r);
+    normalize_session_result_utf8(r);
+    out.text.clear();
+    out.words.clear();
+    for (const auto& seg : r->segments) {
+        out.text = core_utt_stream::join(out.text, seg.text);
+        for (const auto& w : seg.words)
+            out.words.push_back({core_utt_stream::trim(w.text), w.t0 / 100.0, w.t1 / 100.0});
+    }
+    crispasr_session_result_free(r);
+    return true;
+}
+
 CA_EXPORT int crispasr_session_stream_kind(crispasr_session* s) {
     if (!s)
         return 0;
@@ -12026,13 +12101,22 @@ CA_EXPORT int crispasr_session_stream_kind(crispasr_session* s) {
 #endif
 #if __has_include("moonshine_streaming.h")
 #ifdef CRISPASR_HAS_ONNX
-    if (s->moonshine_onnx_ctx)
-        return moonshine_onnx_incremental(s->moonshine_onnx_ctx) ? 2 : 0;
+    if (s->moonshine_onnx_ctx && moonshine_onnx_incremental(s->moonshine_onnx_ctx))
+        return 2;
 #endif
     if (s->moonshine_streaming_ctx)
         return 1;
 #endif
-    return 0;
+#ifdef CA_HAVE_HIKARI
+    if (s->hikari_ctx)
+        return 2; // persistent simultaneous-policy session
+#endif
+#ifdef CA_HAVE_PARAKEET
+    if (s->parakeet_ctx)
+        return 1; // rolling window over parakeet_transcribe_ex
+#endif
+    // 4: utterance stream (energy VAD + re-decode) over an offline backend.
+    return session_is_offline_asr(s) ? 4 : 0;
 }
 
 static int crispasr_stream_publish(crispasr_stream* w, const std::string& text) {
@@ -12343,6 +12427,42 @@ CA_EXPORT crispasr_stream* crispasr_session_stream_open(crispasr_session* s, int
         return w;
     }
 #endif
+    // Stream kind 4: any other ASR backend. step_ms paces the partial decodes
+    // (default 1 s); utterances longer than max(length_ms, 20 s) are committed
+    // at a word boundary; keep_ms (at least 0.5 s) is the pre-speech audio kept.
+    if (!translate && session_is_offline_asr(s)) {
+        auto* w = new crispasr_stream();
+        w->n_threads = n_threads;
+        core_utt_stream::Params p;
+        if (step_ms > 0)
+            p.partial_every_s = step_ms / 1000.0;
+        if (length_ms > 20000)
+            p.max_utt_s = length_ms / 1000.0;
+        p.preroll_s = std::max(0.5, keep_ms / 1000.0);
+        auto st = std::make_shared<core_utt_stream::Stream>(
+            [s, lang](const float* pcm, int n, bool /*want_words*/, core_utt_stream::Result& out) {
+                return session_transcribe_for_stream(s, lang, pcm, n, out);
+            },
+            p);
+        w->append = [w, st](const float* pcm, int n, bool flush) {
+            const int rc = st->feed(pcm, n, flush);
+            if (rc < 0)
+                return rc;
+            // committed text is a prefix of text(); it can grow while text() stays the same (a flush
+            // commits the partial), so update it before the change check.
+            w->committed_bytes = (int64_t)st->committed().size();
+            const std::string t = st->text();
+            if (t.empty() || t == w->out_text)
+                return 0;
+            w->out_text = t;
+            w->out_t0_s = 0.0;
+            w->out_t1_s = st->time_s();
+            w->has_output = true;
+            ++w->decode_counter;
+            return 1;
+        };
+        return w;
+    }
     return nullptr;
 }
 
@@ -13942,6 +14062,30 @@ CA_EXPORT int crispasr_session_set_source_language(crispasr_session* s, const ch
     if (!s)
         return -1;
     s->source_language = (lang ? lang : "");
+    return 0;
+}
+
+// Word timestamps on/off (default on). Backends that compute them with extra work (Cohere
+// Transcribe 2: two encoder heads plus a forced alignment, ~100-180 ms per 25 s on an M1) skip
+// that work when off; their segments then carry no words. Other backends ignore it.
+CA_EXPORT int crispasr_session_set_word_timestamps(crispasr_session* s, int enabled) {
+    if (!s)
+        return -1;
+    s->word_timestamps = enabled != 0;
+    return 0;
+}
+
+// Sticky transcript mode for backends that write more than one kind of transcript.
+// Cohere Transcribe 2: "verbatim" (default; keeps fillers and repetitions) or
+// "clean". "" or NULL restores the default. Returns -2 for an unknown mode; other
+// backends ignore the setting.
+CA_EXPORT int crispasr_session_set_transcript_mode(crispasr_session* s, const char* mode) {
+    if (!s)
+        return -1;
+    const std::string m = mode ? mode : "";
+    if (!m.empty() && m != "verbatim" && m != "clean")
+        return -2;
+    s->transcript_mode = m;
     return 0;
 }
 
