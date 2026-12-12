@@ -995,10 +995,17 @@ Per-word boost suffix: `"Berenz^5.0,NVIDIA^3.0,plain"`.
 | Mechanism | Backends |
 |---|---|
 | **CTC-WS trie (Phase A)** — token-level logit boost during CTC/TDT decode | parakeet (CTC + TDT) |
-| **Same trie in greedy autoregressive decoding** — logit boost before each argmax: `boost` to start a hotword, `2 × boost` to continue one (beam search unbiased) | cohere_v2 (Transcribe 2 / Nano) |
+| **Same trie in greedy autoregressive decoding** — logit boost before each argmax: `boost` to start a hotword (only if its first token contains at least two Unicode letters or numbers), `2 × boost` to continue one (beam search unbiased) | cohere_v2 (Transcribe 2 / Nano) |
 | **LLM prompt injection (Phase B)** — hotwords appended to the system/instruction prompt | qwen3-asr, voxtral |
 | **Free-form prompt injection** — separate `--context` flag (see below) | qwen3, vibevoice |
 | Not applicable | voxtral4b (fixed streaming prompt), granite-nle (NAR, no text prompt), funasr (hardcoded prompt), whisper (use `--prompt` instead) |
+
+On Cohere Transcribe 2 and Nano, a first token such as `▁G` in `GGUF` gets no
+start boost. The word marker, punctuation, combining marks and byte fallback
+tokens do not count toward the two-character minimum. If the model selects
+`▁G` on its own, the next `G` still gets the continuation boost. An explicit
+`^weight` applies once per matching hotword on completion, even for a
+single-token hotword or a phrase ending in another hotword.
 
 ### Qwen3-ASR: `--context` (free-form system text)
 
@@ -1886,6 +1893,18 @@ are cached by filename; re-running is a single `stat()` check. The
 same registry + cache helpers are reachable from the language
 bindings (see [bindings.md](bindings.md)) so Python/Rust/Dart callers
 can drive `-m auto`-style resolution without re-implementing it.
+
+**Hugging Face mirror.** Set `HF_ENDPOINT` (the same variable
+`huggingface_hub` reads) to download from a mirror instead of
+huggingface.co, e.g. `HF_ENDPOINT=https://hf-mirror.com crispasr
+--backend whisper -m auto -f samples/jfk.wav`. Every
+`https://huggingface.co/...` URL is rewritten to `$HF_ENDPOINT/...`;
+other URLs (GitHub release assets) are fetched as before. `HF_TOKEN` is
+**not** sent to the mirror unless you also set
+`CRISPASR_HF_ENDPOINT_SEND_TOKEN=1`, so gated repositories need either
+that opt-in or a mirror that serves them without authentication. The
+cache is keyed by the original huggingface.co URL, so switching the
+mirror on or off does not re-download files you already have.
 
 ## Audio formats
 

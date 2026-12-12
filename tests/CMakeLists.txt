@@ -2396,7 +2396,7 @@ catch_discover_tests(test-kugelaudio-params
 
 # ─── params/null-guard unit tests for backends the wiring audit flagged as
 # missing a test (tools/check-backend-wiring.py). No GGUF required. ─────────────
-add_executable(test-voxcpm2-tts-params test-voxcpm2-tts-params.cpp)
+add_executable(test-voxcpm2-tts-params test-voxcpm2-tts-params.cpp test-voxcpm2-weights.cpp)
 target_include_directories(test-voxcpm2-tts-params PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test-voxcpm2-tts-params PRIVATE Catch2::Catch2WithMain voxcpm2_tts)
 catch_discover_tests(test-voxcpm2-tts-params
@@ -3882,6 +3882,23 @@ target_link_libraries(test-core-dither PRIVATE
 )
 catch_discover_tests(test-core-dither
     TEST_SPEC "[dither]"
+    PROPERTIES LABELS "unit"
+)
+
+# ─── test-hf-endpoint — HF_ENDPOINT mirror rewrite for automatic downloads and
+# the rule that HF_TOKEN is never sent to a mirror without an explicit opt-in
+# (core/hf_endpoint.h, issue #648).
+add_executable(test-hf-endpoint
+    test-hf-endpoint.cpp
+)
+target_include_directories(test-hf-endpoint PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-hf-endpoint PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-hf-endpoint
+    TEST_SPEC "[hf-endpoint]"
     PROPERTIES LABELS "unit"
 )
 

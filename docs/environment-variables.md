@@ -91,6 +91,7 @@ These are not tied to a single backend.
 |----------|---------|
 | `CRISPASR_MODELS_DIR` | Directory searched for GGUF models (also the auto-download target root). |
 | `CRISPASR_CACHE_DIR` | Base cache directory for auto-downloaded models/assets. Resolution order is `CRISPASR_CACHE_DIR` → `CRISPASR_MODELS_DIR` → platform default (`$HOME/.cache/crispasr`; `%USERPROFILE%\.cache\crispasr` on Windows). |
+| `CRISPASR_HF_ENDPOINT_SEND_TOKEN` | `=1` exactly sends `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` to the `HF_ENDPOINT` mirror as well. Off by default: a mirror is a third party, so the token only ever goes to `huggingface.co` itself (#648). Never extends to non-Hugging-Face URLs. |
 | `CRISPASR_SCRATCH_DIR` | Scratch directory for temporary run artifacts. |
 | `CRISPASR_DUMP_DIR` | Global tensor-dump directory (diagnostics). |
 | `CRISPASR_GGUF_MMAP` / `CRISPASR_GGUF_PRELOAD` | Control GGUF mmap vs. preload-into-RAM loading. |
@@ -300,7 +301,8 @@ intentionally *not* renamed to the `CRISPASR_` prefix:
 |----------|--------|
 | `HOME`, `USERPROFILE`, `LOCALAPPDATA`, `XDG_CACHE_HOME` | OS home / cache dirs. |
 | `TMPDIR`, `TEMP`, `TMP` | OS temp dir (also the default ref-cache root). |
-| `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN` | HuggingFace auth (Hub convention). |
+| `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN` | HuggingFace auth (Hub convention). Sent only to `https://huggingface.co` URLs, never to a mirror or other host unless `CRISPASR_HF_ENDPOINT_SEND_TOKEN=1` (mirror only). |
+| `HF_ENDPOINT` | Hugging Face mirror for automatic downloads (Hub convention, e.g. `https://hf-mirror.com`). `https://huggingface.co/<path>` is fetched as `$HF_ENDPOINT/<path>`; other URLs are untouched. Must start with `http://` or `https://`, otherwise ignored. See `CRISPASR_HF_ENDPOINT_SEND_TOKEN` (#648). |
 | `CUDA_VISIBLE_DEVICES` | CUDA device selection. |
 | `GGML_VK_VISIBLE_DEVICES` | ggml Vulkan device selection. |
 | `LLAMA_*` | Vendored `llama.cpp` (talk-llama example). |
@@ -1698,7 +1700,40 @@ end-to-end cosine cannot do.
   appear: a decode-isolated A/B measured 189.8 ms/step off vs 192.0 ms/step on
   (1.2% slower, output bit-identical). Graph prep is ~2 ms against a ~190 ms
   step here, so there is nothing to win. Left in place as opt-in because it is
-  proven exact and the trade-off differs on cheaper decoders.
+  proven exact and the trade-off differs on cheaper decoders. With
+  `CRISPASR_VOXTRAL_VIEW_KV` the step is ~50 ms and still nothing to win
+  (Apple M4, 120 s: 52.9 ms/token cached, 51.6–57.5 off).
+- `CRISPASR_VOXTRAL_VIEW_KV` — decoder self-attention with native GQA, the
+  strided K/V cache views going straight into `flash_attn_ext`
+  (`KvSelfAttnParams::fa_view_kv`). `0` restores the old path, which repeats
+  each KV head n_q/n_kv times and copies every layer's whole cache history on
+  each decode step, so a step grows with the context (Mini 3B: 8 KV heads four
+  times over, 30 layers). With `CRISPASR_KV_QUANT` or
+  `CRISPASR_CORE_ATTN_EAGER_F32` the cache is still copied, but no longer
+  repeated. Default **on** for Metal, CUDA and the CPU on Apple; opt-in on
+  Vulkan and x86 CPUs (unmeasured). Voxtral Mini 3B Q8_0 on an Apple M4, German
+  speech, interleaved: Metal 120 s 464–554 → 52–58 ms/token (318–373 s → 54–57 s
+  total), 60 s 196–252 → 46–52 ms/token; CPU (8 threads) 60 s 116 → 64 ms/token.
+  NVIDIA L4 (CUDA, Q4_K, 121 s English, wall incl. load, 2 runs after warm-up):
+  30.7–30.9 → 17.3–17.5 s; Qwen3-ASR 1.7B Q4_K 5.2 → 4.8–4.9 s; 11 s clips
+  within 5 %. Transcripts byte-identical.
+- `CRISPASR_VIEW_KV` — the view-KV decoder path for every backend that uses it:
+  native GQA in `flash_attn_ext`, fed the strided K/V cache views, instead of
+  repeating and copying every layer's whole cache history on each decode step.
+  `0` off, `1` on; a backend's own variable (`CRISPASR_VOXTRAL_VIEW_KV`,
+  `CRISPASR_QWEN3_VIEW_KV`) wins over it. Default **on** for CUDA, Metal and the
+  CPU on Apple, off on Vulkan and x86 CPUs. Covers voxtral, voxtral4b, qwen3,
+  canary-qwen, glm-asr, mimo-asr, funasr, higgs-stt, hojo-asr, ark-asr,
+  moss-transcribe, moss-transcribe-diarize, moss-audio and mini-omni2.
+  Transcripts byte-identical on and off (x86 CPU in CI).
+- `CRISPASR_QWEN3_VIEW_KV` — the same for the Qwen3-ASR decoder (`qwen3_asr`, so
+  every Qwen3-ASR fine-tune): native GQA and the strided cache views straight into
+  `flash_attn_ext`. `0` restores the per-step repeat-and-copy. Default **on** for
+  Metal, CUDA and the CPU on Apple; opt-in on Vulkan and x86 CPUs. Transcripts
+  are byte-identical on and off (x86 CPU in CI, NVIDIA L4 CUDA).
+  Transcripts byte-identical with the option on and off: Metal on JFK, 60 s and
+  120 s (also with `CRISPASR_VOXTRAL_STEP_CACHE=1`, `CRISPASR_KV_QUANT=q8_0`
+  and `CRISPASR_CORE_ATTN_EAGER_F32=1`), CPU on JFK, 30 s and 60 s.
 - `CRISPASR_VOXTRAL_STEP_BUCKET` — bucket width for the above (default 16).
   Narrow buckets matter: setting this at or above `kv_max_ctx` reproduces the
   single fixed-Lk graph design, which measured **+69% decode CPU** on funasr

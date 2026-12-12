@@ -31,8 +31,10 @@ namespace core_context_bias {
 struct TrieNode {
     std::unordered_map<int32_t, int> children; // token_id → child node index
     int fail = 0;                              // failure link (index into nodes[])
-    float boost = 0.0f;                        // accumulated boost at this node (>0 if a hotword ends here)
+    float boost = 0.0f;                        // CTC endpoint boost including suffix matches
+    float own_boost = 0.0f;                    // endpoint boost for just this token sequence
     int depth = 0;                             // number of tokens from root to this node
+    bool weak_start = false;                   // a hotword's first token that apply_bias_ar gives no start boost
 };
 
 struct Trie {
@@ -55,7 +57,8 @@ struct Trie {
                 cur = it->second;
             }
         }
-        nodes[cur].boost += boost; // accumulate if duplicate
+        nodes[cur].own_boost += boost; // accumulate if duplicate
+        nodes[cur].boost = nodes[cur].own_boost;
     }
 
     // Build Aho-Corasick failure links. Must be called after all inserts
@@ -77,7 +80,7 @@ struct Trie {
                 auto it = nodes[f].children.find(tid);
                 nodes[v].fail = (it != nodes[f].children.end() && it->second != v) ? it->second : 0;
                 // Propagate boost from suffix matches
-                nodes[v].boost += nodes[nodes[v].fail].boost;
+                nodes[v].boost = nodes[v].own_boost + nodes[nodes[v].fail].boost;
                 q.push(v);
             }
         }
@@ -139,16 +142,22 @@ inline void apply_bias(const Trie& trie, const MatchState& st, float* logits, in
 // (`word^weight`). A token reachable from several nodes on the chain gets each
 // bonus. apply_bias's single bonus for every step measured worse for an
 // autoregressive decoder: too small and a started hotword is abandoned, too
-// large and the decoder loops on the first token of one.
+// large and the decoder loops on the first token of one. A first token marked
+// `weak_start` gets no start boost (only its endpoint boost); the decoder can
+// still write it on its own, and the continue boost takes over from there.
 inline void apply_bias_ar(const Trie& trie, const MatchState& st, float* logits, int n_vocab, float start_boost,
                           float continue_boost) {
     if (trie.empty())
         return;
     for (int cur = st.node;; cur = trie.nodes[cur].fail) {
-        const float b = cur == 0 ? start_boost : continue_boost;
-        for (const auto& [tid, child_idx] : trie.nodes[cur].children)
-            if (tid >= 0 && tid < n_vocab)
-                logits[tid] += b + trie.nodes[child_idx].boost;
+        for (const auto& [tid, child_idx] : trie.nodes[cur].children) {
+            if (tid < 0 || tid >= n_vocab)
+                continue;
+            const TrieNode& child = trie.nodes[child_idx];
+            const float b = cur != 0 ? continue_boost : child.weak_start ? 0.0f : start_boost;
+            // This loop visits suffix matches itself. The CTC aggregate would count them again.
+            logits[tid] += b + child.own_boost;
+        }
         if (cur == 0)
             break;
     }
