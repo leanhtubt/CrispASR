@@ -81,6 +81,8 @@ public:
             fprintf(stderr, "crispasr[cohere_v2]: language '%s' is not supported by this model\n", lang);
             return out;
         }
+        cohere_v2_set_frequency_penalty(ctx_, params.frequency_penalty);
+        cohere_v2_set_chunk_seconds(ctx_, params.chunk_seconds_explicit ? params.chunk_seconds : 0);
         const char* mode = params.transcript_mode.empty() ? nullptr : params.transcript_mode.c_str();
         cohere_v2_result* r =
             cohere_v2_transcribe_with_timestamps(ctx_, samples, n_samples, lang, mode, wants_word_timestamps(params));

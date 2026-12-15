@@ -27,6 +27,7 @@
 #include "core/spm_bpe.h"
 #include "core/asr_context_bias.h"
 #include "core/unicode_categ.h"
+#include "core/utf8.h"
 
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -40,6 +41,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -133,7 +135,7 @@ struct cohere_v2_context {
     ggml_backend_buffer_t cross_buf = nullptr;
     std::vector<ggml_tensor*> cross_k, cross_vt; // per layer: K (hd, T_enc, H), V^T (T_enc, hd, H)
     int cross_T = 0;
-    int cross_gen = 0; // bumped whenever the cross K/V tensors are reallocated
+    bool trim = false; // discard reusable scheduler arenas and self KV between transcriptions
     // options (env, read at init): decoder graph reuse, flash attention, F16 cross K/V
     bool graph_cache = false, flash = false, cross_f16 = false;
     // CRISPASR_COHERE_V2_DIRECT_CONV (default on Metal): subsampling front end with the direct conv kernels
@@ -156,7 +158,6 @@ struct cohere_v2_context {
     // (core_step_cache: persistent gallocr, computed on the backend without the scheduler).
     // CRISPASR_COHERE_V2_STEP_CACHE_WIDTH sets the bucket width (default 16).
     core_step_cache::Cache step_cache;
-    int step_cache_gen = -1; // cross_gen the cached graphs were built against
     // CRISPASR_COHERE_V2_KSTEP=K (default 4 on Metal; greedy, single sequence): K decode steps per graph, the next token chosen
     // by an in-graph argmax; one GPU round trip per K tokens. The host re-derives every token from the
     // returned logits and restarts the block where they disagree, so the output equals the per-step loop.
@@ -165,7 +166,6 @@ struct cohere_v2_context {
     // per chunk; static-shape per-block graphs, output byte-identical to K=0; decode ~-12% on 3-5 chunks).
     int kstep_batch = 0;
     core_step_cache::Cache kstep_cache;
-    int kstep_gen = -1;
     // CRISPASR_COHERE_V2_KSTEP_PIPE: pipelined K-step. The next block is queued on the GPU before the host reads
     // the current one; it starts from argmax(kcarry), the device copy of the current block's last logits. Two
     // slots (separate allocations) x two variants (fresh: first token from the host; chained: from kcarry).
@@ -177,7 +177,6 @@ struct cohere_v2_context {
     ggml_context* fuse_ctx = nullptr;
     ggml_backend_buffer_t fuse_buf = nullptr;
     core_step_cache::Cache kpipe_cache[2][2];
-    int kpipe_gen = -1;
     ggml_context* kcarry_ctx = nullptr;
     ggml_backend_buffer_t kcarry_buf = nullptr;
     ggml_tensor* kcarry = nullptr; // F32 [vocab]
@@ -189,6 +188,8 @@ struct cohere_v2_context {
     // own "^weight" to the token that completes it.
     core_context_bias::Trie hotword_trie;
     float hotword_boost = 2.0f;
+    float frequency_penalty = 0.0f; // greedy: subtracted per earlier occurrence in the chunk; 0 = off
+    int chunk_s = 0;                // caller's chunk length; 0 = the model's
     struct {
         int B = 0, Tmax = 0, Bc = 0; // B self-KV slots; Bc cross K/V slots (1 = shared, broadcast)
         ggml_context* ctx = nullptr;
@@ -207,7 +208,7 @@ struct cohere_v2_context {
         std::vector<uint8_t> meta;
         ggml_context* g = nullptr;
         ggml_cgraph* gf = nullptr;
-        int lk = 0, cross_gen = -1;
+        int lk = 0;
     } dec_cache;
 };
 
@@ -411,6 +412,8 @@ bool load(model& m, const char* path, ggml_backend_t backend) {
 
     m.mel_fb = to_f32(req(m, "fe.mel_fb"));
     m.window = to_f32(req(m, "fe.window"));
+    // The checkpoint holds both rounded to bf16; transformers computes them, so use the exact values too.
+    core_mel::restore_rounded_frontend(m.window, m.mel_fb, m.hp.sample_rate, m.hp.n_fft, m.hp.n_mels);
     for (int i : {0, 2, 3, 5, 6}) {
         m.pre_w[i] = req(m, "enc.pre.conv." + std::to_string(i) + ".weight");
         m.pre_b[i] = req(m, "enc.pre.conv." + std::to_string(i) + ".bias");
@@ -620,6 +623,10 @@ bool compute(cohere_v2_context* c, ggml_cgraph* gf, const char* what) {
                 c->sched, n, wide && ggml_backend_supports_op(c->backend_blas, n) ? c->backend_blas : c->backend_cpu);
         }
     if (!ggml_backend_sched_alloc_graph(c->sched, gf)) {
+        // A failed split can leave source rewrites pending. Discard the scheduler
+        // before another graph overwrites this one's arena.
+        ggml_backend_sched_free(c->sched);
+        c->sched = nullptr;
         fprintf(stderr, "%s: %s graph alloc failed\n", kTag, what);
         return false;
     }
@@ -926,6 +933,19 @@ std::vector<float> run_linear(cohere_v2_context* c, const float* enc, int T_enc,
 // ---- decoder ---------------------------------------------------------------
 
 void free_cross(cohere_v2_context* c) {
+    // Every cached decoder graph references this chunk's cross tensors. Retire
+    // them together, before freeing their storage or starting the next encoder.
+    c->step_cache.clear();
+    c->kstep_cache.clear();
+    for (auto& row : c->kpipe_cache)
+        for (auto& kc : row)
+            kc.clear();
+    auto& dc = c->dec_cache;
+    if (dc.g) {
+        ggml_free(dc.g);
+        dc.g = nullptr;
+        dc.gf = nullptr;
+    }
     if (c->cross_buf)
         ggml_backend_buffer_free(c->cross_buf);
     if (c->cross_ctx)
@@ -937,18 +957,32 @@ void free_cross(cohere_v2_context* c) {
     c->cross_T = 0;
 }
 
+void free_kv(cohere_v2_context* c) {
+    if (c->kv_buf)
+        ggml_backend_buffer_free(c->kv_buf);
+    if (c->kv_ctx)
+        ggml_free(c->kv_ctx);
+    c->kv_buf = nullptr;
+    c->kv_ctx = nullptr;
+    c->kv_k = c->kv_v = nullptr;
+}
+
 bool ensure_kv(cohere_v2_context* c) {
-    if (c->kv_k)
+    if (c->kv_buf)
         return true;
     const auto& hp = c->m.hp;
     ggml_init_params ip = {2 * ggml_tensor_overhead(), nullptr, true};
     c->kv_ctx = ggml_init(ip);
+    if (!c->kv_ctx)
+        return false;
     const int ctx_len = std::min(hp.max_length, hp.max_ctx);
     c->kv_k = ggml_new_tensor_4d(c->kv_ctx, GGML_TYPE_F16, hp.dec_hd, ctx_len, hp.dec_kv_heads, hp.dec_layers);
     c->kv_v = ggml_new_tensor_4d(c->kv_ctx, GGML_TYPE_F16, hp.dec_hd, ctx_len, hp.dec_kv_heads, hp.dec_layers);
     c->kv_buf = ggml_backend_alloc_ctx_tensors(c->kv_ctx, c->backend);
-    if (!c->kv_buf)
+    if (!c->kv_buf) {
+        free_kv(c); // a later call must retry allocation, not reuse unbacked tensor descriptors
         return false;
+    }
     ggml_backend_buffer_clear(c->kv_buf, 0);
     return true;
 }
@@ -957,9 +991,10 @@ bool ensure_kv(cohere_v2_context* c) {
 bool prepare_cross(cohere_v2_context* c, const float* enc, int T_enc) {
     const auto& hp = c->m.hp;
     const int L = hp.dec_layers, H = hp.dec_heads, hd = hp.dec_hd;
-    free_cross(c);
     ggml_init_params ip = {(size_t)(2 * L + 1) * ggml_tensor_overhead(), nullptr, true};
     c->cross_ctx = ggml_init(ip);
+    if (!c->cross_ctx)
+        return false;
     // F32 by default; F16 halves the memory / bandwidth (CRISPASR_COHERE_V2_CROSS_F16=1). With flash
     // attention V is kept as (hd, T_enc, H) for the kernel, otherwise transposed for the eager mul_mat.
     const ggml_type ct = c->cross_f16 ? GGML_TYPE_F16 : GGML_TYPE_F32;
@@ -972,7 +1007,6 @@ bool prepare_cross(cohere_v2_context* c, const float* enc, int T_enc) {
     if (!c->cross_buf)
         return false;
     c->cross_T = T_enc;
-    c->cross_gen++;
 
     graph_ctx r = new_graph(c);
     ggml_context* g = r.g;
@@ -1257,7 +1291,7 @@ bool decoder_step_cached(cohere_v2_context* c, int32_t tok, int n_past, std::vec
         dc.sched = ggml_backend_sched_new(be, nullptr, c->backend != c->backend_cpu ? 2 : 1, kGraphNodes, false, false);
         dc.meta.resize(ggml_tensor_overhead() * kGraphNodes + ggml_graph_overhead_custom(kGraphNodes, false));
     }
-    if (!dc.gf || dc.lk != lk || dc.cross_gen != c->cross_gen) {
+    if (!dc.gf || dc.lk != lk) {
         if (dc.g)
             ggml_free(dc.g);
         ggml_init_params ip = {dc.meta.size(), dc.meta.data(), true};
@@ -1266,12 +1300,13 @@ bool decoder_step_cached(cohere_v2_context* c, int32_t tok, int n_past, std::vec
         build_decoder(c, dc.g, dc.gf, 1, n_past, lk);
         ggml_backend_sched_reset(dc.sched);
         if (!ggml_backend_sched_alloc_graph(dc.sched, dc.gf)) {
+            ggml_backend_sched_free(dc.sched);
+            dc.sched = nullptr;
             fprintf(stderr, "%s: cached decoder graph alloc failed\n", kTag);
             dc.gf = nullptr;
             return false;
         }
         dc.lk = lk;
-        dc.cross_gen = c->cross_gen;
     }
     set_decoder_inputs(dc.gf, {tok}, n_past, lk);
     if (core_sched_prof::compute(dc.sched, dc.gf, "decoder-cached") != GGML_STATUS_SUCCESS)
@@ -1283,13 +1318,9 @@ bool decoder_step_cached(cohere_v2_context* c, int32_t tok, int n_past, std::vec
 
 // One decoder pass over `ids` at positions [n_past, n_past + T); returns the last position's logits.
 // Single-token step on a persistent graph per KV bucket (CRISPASR_COHERE_V2_STEP_CACHE). The graphs hold the
-// chunk's cross K/V tensors, so a new chunk (cross_gen) drops them. Returns false to fall back.
+// chunk's cross K/V tensors, so free_cross drops them. Returns false to fall back.
 bool decoder_step_persistent(cohere_v2_context* c, int32_t tok, int n_past, std::vector<float>& logits) {
     auto& sc = c->step_cache;
-    if (c->step_cache_gen != c->cross_gen) {
-        sc.clear();
-        c->step_cache_gen = c->cross_gen;
-    }
     const auto t0 = std::chrono::steady_clock::now();
     core_step_cache::Entry* e =
         sc.get_or_build(c->backend, n_past + 1, (int)c->kv_k->ne[1], kGraphNodes, kTag, [&](ggml_context* g, int lk) {
@@ -1318,10 +1349,6 @@ bool decoder_kstep(cohere_v2_context* c, int32_t tok, int n_past, std::vector<st
     const int K = c->kstep, ctx_len = (int)c->kv_k->ne[1];
     if (!kc.enabled || n_past + K > ctx_len)
         return false;
-    if (c->kstep_gen != c->cross_gen) {
-        kc.clear();
-        c->kstep_gen = c->cross_gen;
-    }
     core_step_cache::Entry* e =
         kc.get_or_build(c->backend, n_past + K, ctx_len, kGraphNodes, kTag, [&](ggml_context* g, int lk) {
             ggml_cgraph* gf = ggml_new_graph_custom(g, kGraphNodes, false);
@@ -1377,12 +1404,6 @@ core_step_cache::Entry* kpipe_submit(cohere_v2_context* c, int slot, bool chaine
             return nullptr;
         }
     }
-    if (c->kpipe_gen != c->cross_gen) {
-        for (auto& row : c->kpipe_cache)
-            for (auto& kc : row)
-                kc.clear();
-        c->kpipe_gen = c->cross_gen;
-    }
     auto& kc = c->kpipe_cache[slot][chained ? 1 : 0];
     core_step_cache::Entry* e =
         kc.get_or_build(c->backend, n_past + K, ctx_len, kGraphNodes, kTag, [&](ggml_context* g, int lk) {
@@ -1405,8 +1426,10 @@ core_step_cache::Entry* kpipe_submit(cohere_v2_context* c, int slot, bool chaine
         snprintf(nm, sizeof(nm), "mask_%d", j);
         set_mask(ggml_graph_get_tensor(e->graph, nm), mk);
     }
-    if (ggml_backend_graph_compute_async(c->backend, e->graph) != GGML_STATUS_SUCCESS)
+    if (ggml_backend_graph_compute_async(c->backend, e->graph) != GGML_STATUS_SUCCESS) {
+        ggml_backend_synchronize(c->backend); // drain a partially submitted block before fallback
         return nullptr;
+    }
     ggml_backend_event_record(c->kpipe_ev[slot], c->backend);
     return e;
 }
@@ -1474,6 +1497,34 @@ void free_batch(cohere_v2_context* c) {
     bt = {};
 }
 
+// Cross K/V and batch slots are rebuilt on every decode, including the
+// single-chunk tail of a batch. A scope guard covers early errors as well.
+struct decode_scratch {
+    cohere_v2_context* c;
+    ~decode_scratch() {
+        free_cross(c);
+        free_batch(c);
+    }
+};
+
+void free_workspace(cohere_v2_context* c) {
+    ggml_backend_sched_free(c->dec_cache.sched);
+    c->dec_cache.sched = nullptr;
+    ggml_backend_sched_free(c->sched);
+    c->sched = nullptr;
+    free_kv(c);
+}
+
+// Leave model weights and the backend itself warm. Backend-specific memory
+// pools may outlive the ggml scheduler, so this cannot enforce a VRAM ceiling.
+struct transcription_workspace {
+    cohere_v2_context* c;
+    ~transcription_workspace() {
+        if (c->trim)
+            free_workspace(c);
+    }
+};
+
 // Per-chunk self KV slots and cross K/V for B chunks; cross tensors are zeroed so the padded key
 // positions (masked to -inf) contribute exact zeros.
 // n_slots > encs.size() (beams): one cross K/V shared by all slots (mul_mat broadcasts it).
@@ -1483,10 +1534,11 @@ bool prepare_batch(cohere_v2_context* c, const std::vector<const float*>& encs, 
     const int L = hp.dec_layers, H = hp.dec_heads, hd = hp.dec_hd, Bc = (int)encs.size();
     const int B = std::max(n_slots, Bc);
     const int Tmax = *std::max_element(T_encs.begin(), T_encs.end());
-    free_batch(c);
     auto& bt = c->bt;
     ggml_init_params ip = {(size_t)(2 * L + 2) * ggml_tensor_overhead(), nullptr, true};
     bt.ctx = ggml_init(ip);
+    if (!bt.ctx)
+        return false;
     const int ctx_len = std::min(hp.max_length, hp.max_ctx);
     bt.kv_k = ggml_new_tensor_4d(bt.ctx, GGML_TYPE_F16, hd, ctx_len, hp.dec_kv_heads, L * B);
     bt.kv_v = ggml_new_tensor_4d(bt.ctx, GGML_TYPE_F16, hd, ctx_len, hp.dec_kv_heads, L * B);
@@ -1722,24 +1774,30 @@ float log_softmax_at(const std::vector<float>& l, int i) {
     return l[i] - mx - (float)std::log(s);
 }
 
-// The greedy pick from `logits` (V of them). With hotwords, the argmax of a biased copy (in `scratch`), so the
-// log-probabilities reported stay those of the model.
-int pick_token(const cohere_v2_context* c, const core_context_bias::MatchState& hw, const float* logits, int V,
-               std::vector<float>& scratch) {
-    if (c->hotword_trie.empty())
+// The greedy pick from `logits` (V of them). With hotwords or a frequency penalty, the argmax of an adjusted copy
+// (in `scratch`), so the log-probabilities reported stay those of the model. `counts`: how often each token was
+// generated so far in this chunk, empty without a penalty. EOS is never generated, so never penalized.
+int pick_token(const cohere_v2_context* c, const core_context_bias::MatchState& hw, const std::vector<int>& counts,
+               const float* logits, int V, std::vector<float>& scratch) {
+    if (c->hotword_trie.empty() && counts.empty())
         return (int)(std::max_element(logits, logits + V) - logits);
     scratch.assign(logits, logits + V);
+    for (size_t i = 0; i < counts.size(); i++)
+        scratch[i] -= c->frequency_penalty * (float)counts[i];
     // Not core_context_bias::apply_bias, which gives every step of a match the same bonus. Measured on a 74 min
     // French meeting with 29 domain terms (greedy, Nano q8_0): without hotwords 113 of them were written right;
     // apply_bias with 2 (and 2 more on the completing token, as Parakeet builds its trie) 120; 2 to start and 4
     // to continue 126, with 2 written where something else was said; apply_bias with 3 made the decoder loop
     // ("de choix de choix de choix ...").
-    core_context_bias::apply_bias_ar(c->hotword_trie, hw, scratch.data(), V, c->hotword_boost, 2.0f * c->hotword_boost);
+    if (!c->hotword_trie.empty())
+        core_context_bias::apply_bias_ar(c->hotword_trie, hw, scratch.data(), V, c->hotword_boost,
+                                         2.0f * c->hotword_boost);
     return (int)(std::max_element(scratch.begin(), scratch.end()) - scratch.begin());
 }
 
 bool greedy(cohere_v2_context* c, const float* enc, int T_enc, const std::vector<int32_t>& prompt, int max_new,
             std::vector<int32_t>& out, std::vector<float>* logprobs, std::vector<float>* all_logits) {
+    decode_scratch scratch_guard{c};
     const auto& hp = c->m.hp;
     if (c->params.beam_size > 1 && !all_logits && c->batch_beam && !c->flash) {
         // All beams in one graph per step: slots [0, beam_size) of the batch KV, one shared cross K/V.
@@ -1758,21 +1816,30 @@ bool greedy(cohere_v2_context* c, const float* enc, int T_enc, const std::vector
         bc.vocab_size = V;
         bc.beam_size = nb;
         bc.prompt_len = P;
+        bool decode_failed = false;
         auto step = [&](const std::vector<int>& src, const std::vector<int32_t>& toks, const std::vector<char>& skip,
                         int n_past, std::vector<std::vector<float>>& out) {
+            if (decode_failed)
+                return false;
             std::vector<int32_t> gidx(src.begin(), src.end());
             bool identity = true;
             for (size_t i = 0; i < gidx.size(); i++)
                 identity = identity && gidx[i] == (int32_t)i;
             std::vector<float> lg;
-            if (!decoder_step_batch(c, toks, 1, n_past, lg, identity ? nullptr : &gidx))
+            if (!decoder_step_batch(c, toks, 1, n_past, lg, identity ? nullptr : &gidx)) {
+                decode_failed = true;
                 return false;
+            }
             for (size_t i = 0; i < toks.size(); i++)
                 if (!skip[i])
                     out[i].assign(lg.begin() + (ptrdiff_t)i * V, lg.begin() + (ptrdiff_t)(i + 1) * V);
             return true;
         };
         auto br = core_beam_decode::run_hf_batched(lg0.data(), bc, step);
+        // Beam search can return an earlier finished hypothesis after a failed
+        // expansion. Do not let a retry mistake that result for a successful decode.
+        if (decode_failed)
+            return false;
         for (size_t i = 0; i < br.tokens.size() && br.tokens[i] != hp.eos; i++) {
             out.push_back(br.tokens[i]);
             if (logprobs)
@@ -1796,10 +1863,15 @@ bool greedy(cohere_v2_context* c, const float* enc, int T_enc, const std::vector
         auto save_fn = [&pool](cohere_v2_context*) { return pool.save(); };
         auto restore_fn = [&pool](cohere_v2_context*, core_attn::kv_snapshot* sn) { pool.restore(sn); };
         auto free_fn = [&pool](core_attn::kv_snapshot* sn) { pool.release(sn); };
-        auto step_fn = [](cohere_v2_context* cc, int32_t tok, int n_past) -> float* {
-            std::vector<float> lg;
-            if (!decoder_step(cc, {tok}, n_past, lg))
+        bool decode_failed = false;
+        auto step_fn = [&decode_failed](cohere_v2_context* cc, int32_t tok, int n_past) -> float* {
+            if (decode_failed)
                 return nullptr;
+            std::vector<float> lg;
+            if (!decoder_step(cc, {tok}, n_past, lg)) {
+                decode_failed = true;
+                return nullptr;
+            }
             float* r = (float*)std::malloc(lg.size() * sizeof(float));
             std::memcpy(r, lg.data(), lg.size() * sizeof(float));
             return r;
@@ -1813,6 +1885,8 @@ bool greedy(cohere_v2_context* c, const float* enc, int T_enc, const std::vector
         bc.prompt_len = (int)prompt.size();
         auto br =
             core_beam_decode::run_with_probs_branched(c, logits.data(), save_fn, restore_fn, free_fn, step_fn, bc);
+        if (decode_failed)
+            return false;
         for (size_t i = 0; i < br.tokens.size() && br.tokens[i] != hp.eos; i++) {
             out.push_back(br.tokens[i]);
             if (logprobs)
@@ -1829,14 +1903,17 @@ bool greedy(cohere_v2_context* c, const float* enc, int T_enc, const std::vector
     int spec_slot = 1, spec_n_past = -1;
     // A biased pick can differ from the device's argmax: the K-step checks below then drop the block.
     core_context_bias::MatchState hw;
+    std::vector<int> counts(c->frequency_penalty > 0.0f ? (size_t)hp.vocab : 0);
     std::vector<float> scratch;
     for (int step = 0; step < limit; step++) {
         if (all_logits)
             all_logits->insert(all_logits->end(), logits.begin(), logits.end());
-        const int t = pick_token(c, hw, logits.data(), (int)logits.size(), scratch);
+        const int t = pick_token(c, hw, counts, logits.data(), (int)logits.size(), scratch);
         if (t == hp.eos)
             break;
         out.push_back(t);
+        if (!counts.empty())
+            counts[(size_t)t]++;
         core_context_bias::advance(c->hotword_trie, hw, t);
         if (logprobs)
             logprobs->push_back(log_softmax_at(logits, t));
@@ -1999,6 +2076,7 @@ bool decoder_kstep_batch(cohere_v2_context* c, const std::vector<int32_t>& ids, 
 bool greedy_batch(cohere_v2_context* c, const std::vector<const float*>& encs, const std::vector<int>& T_encs,
                   const std::vector<int32_t>& prompt, int max_new, std::vector<std::vector<int32_t>>& outs,
                   std::vector<std::vector<float>>& lps) {
+    decode_scratch scratch_guard{c};
     const auto& hp = c->m.hp;
     const int B = (int)encs.size(), V = hp.vocab, P = (int)prompt.size();
     if (!prepare_batch(c, encs, T_encs))
@@ -2022,6 +2100,7 @@ bool greedy_batch(cohere_v2_context* c, const std::vector<const float*>& encs, c
     std::vector<std::vector<int32_t>> dev;
     size_t pi = 0;
     std::vector<core_context_bias::MatchState> hws(B);
+    std::vector<std::vector<int>> counts(B, std::vector<int>(c->frequency_penalty > 0.0f ? (size_t)V : 0));
     std::vector<float> scratch;
     for (int step = 0; step < limit; step++) {
         ids.assign(B, hp.eos);
@@ -2030,12 +2109,14 @@ bool greedy_batch(cohere_v2_context* c, const std::vector<const float*>& encs, c
             if (done[b])
                 continue;
             const std::vector<float> lb(logits.begin() + (size_t)b * V, logits.begin() + (size_t)(b + 1) * V);
-            const int t = pick_token(c, hws[b], lb.data(), V, scratch);
+            const int t = pick_token(c, hws[b], counts[b], lb.data(), V, scratch);
             if (t == hp.eos) {
                 done[b] = 1;
                 continue;
             }
             outs[b].push_back(t);
+            if (!counts[b].empty())
+                counts[b][(size_t)t]++;
             core_context_bias::advance(c->hotword_trie, hws[b], t);
             lps[b].push_back(log_softmax_at(lb, t));
             ids[b] = t;
@@ -2119,16 +2200,32 @@ std::string detok(const model& m, const std::vector<int32_t>& ids) {
             piece.replace(p, 3, " ");
         s += piece;
     }
+    // Byte fallback pieces may be individual bytes, so validate only after
+    // assembling the transcript. A decoder loop must not emit invalid UTF-8
+    // through the direct result API or subtitle writers (#668).
+    core_utf8::replace_invalid(s);
     const size_t b = s.find_first_not_of(' ');
     const size_t e = s.find_last_not_of(' ');
     return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+}
+
+// The override may only shorten the model window. Ignore invalid values.
+int chunk_seconds(const char* value, int model_max) {
+    if (!value || !*value)
+        return model_max;
+    char* end = nullptr;
+    const long seconds = std::strtol(value, &end, 10);
+    return *end == '\0' && seconds > 0 && seconds < model_max ? (int)seconds : model_max;
 }
 
 // Long audio, as CohereAsrFeatureExtractor._split_audio_chunks_energy: no overlap;
 // each chunk of at most max_clip_s ends at the start of the quietest (lowest RMS)
 // 1600-sample window within its last `search_s` seconds.
 std::vector<std::pair<int, int>> chunks(const float* s, int n, int sr, int max_clip_s, int search_s) {
-    const int chunk = std::max(1, max_clip_s * sr), context = std::max(1, search_s * sr), win = 1600;
+    const int chunk = std::max(1, max_clip_s * sr), win = 1600;
+    // Searching a whole short clip would pick its first sample on silence,
+    // advancing only one sample per chunk. Keep at least half the window.
+    const int context = std::min(chunk / 2, std::max(1, search_s * sr));
     std::vector<std::pair<int, int>> out;
     if (n <= chunk) {
         out.emplace_back(0, n);
@@ -2136,7 +2233,7 @@ std::vector<std::pair<int, int>> chunks(const float* s, int n, int sr, int max_c
     }
     int idx = 0;
     while (idx < n) {
-        if (idx + chunk >= n) {
+        if (chunk >= n - idx) {
             out.emplace_back(idx, n);
             break;
         }
@@ -2144,7 +2241,7 @@ std::vector<std::pair<int, int>> chunks(const float* s, int n, int sr, int max_c
         int split = idx + chunk;
         if (hi > lo) {
             if (hi - lo <= win) {
-                split = (lo + hi) / 2;
+                split = lo + (hi - lo) / 2;
             } else {
                 double best = INFINITY;
                 split = lo;
@@ -2288,15 +2385,11 @@ std::string pieces_to_string(const std::vector<std::string>& pieces) {
         size_t i = 0;
         bool ok = true;
         while (i < bytes.size()) {
-            const unsigned char c = (unsigned char)bytes[i];
-            const size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-            if (!len || i + len > bytes.size()) {
+            const size_t len = core_utf8::sequence_length(bytes, i);
+            if (!len) {
                 ok = false;
                 break;
             }
-            for (size_t k = 1; k < len; k++)
-                if (((unsigned char)bytes[i + k] >> 6) != 2)
-                    ok = false;
             i += len;
         }
         if (ok)
@@ -2352,15 +2445,39 @@ struct word_labels {
     std::vector<int> labels;
 };
 
-std::vector<word_labels> map_to_ctc_labels(const model& m, const std::string& text, bool no_space) {
+// Japanese / Chinese retain token-sized alignment units, but a byte-fallback
+// character spans several tokens. Decode it as one group before normalization;
+// decoding each byte separately replaces the whole character with U+FFFD.
+std::vector<std::vector<std::string>> group_ctc_pieces(const std::vector<std::string>& pieces, bool no_space) {
     std::vector<std::vector<std::string>> groups;
-    for (auto& p : spm_tokenize(m, text)) {
+    for (size_t i = 0; i < pieces.size();) {
+        const auto& p = pieces[i];
+        if (no_space && is_byte_piece(p)) {
+            const size_t start = i;
+            std::string bytes;
+            while (i < pieces.size() && is_byte_piece(pieces[i]))
+                bytes.push_back((char)core_spm::byte_piece_value(pieces[i++]));
+            for (size_t at = 0; at < bytes.size();) {
+                const size_t len = std::max<size_t>(1, core_utf8::sequence_length(bytes, at));
+                groups.emplace_back(pieces.begin() + (ptrdiff_t)(start + at),
+                                    pieces.begin() + (ptrdiff_t)(start + at + len));
+                at += len;
+            }
+            continue;
+        }
         if (!no_space && !groups.empty() && p.compare(0, 3, kSpmWord) != 0)
             groups.back().push_back(p);
         else
             groups.push_back({p});
+        ++i;
     }
+    return groups;
+}
+
+std::vector<word_labels> map_to_ctc_labels(const model& m, const std::string& text, bool no_space) {
+    auto groups = group_ctc_pieces(spm_tokenize(m, text), no_space);
     std::vector<word_labels> out;
+    std::string leading_text;
     for (auto& g : groups) {
         word_labels w;
         w.word = pieces_to_string(g);
@@ -2373,9 +2490,122 @@ std::vector<word_labels> map_to_ctc_labels(const model& m, const std::string& te
                     w.labels.push_back(it->second);
             }
         }
+        // Punctuation has no CTC label, but is still part of the transcript.
+        // Attach it to a timed neighbor instead of silently dropping it in
+        // align_words. Leading punctuation belongs to the first timed unit.
+        if (w.labels.empty()) {
+            if (out.empty())
+                leading_text += w.word;
+            else
+                out.back().word += w.word;
+            continue;
+        }
+        if (!leading_text.empty()) {
+            w.word.insert(0, leading_text);
+            leading_text.clear();
+        }
         out.push_back(std::move(w));
     }
     return out;
+}
+
+// A retry trigger, never a text-deletion rule. Either of:
+//  - 32 consecutive repeats of a short token cycle, comfortably beyond ordinary
+//    repeated speech such as the 9-10 occurrences of 来た in #668;
+//  - 128 consecutive tokens drawn from at most 40 distinct ones. A loop need not
+//    be periodic: #672 ends in "c'est, c, cest, quand,, que,,,, je dis,,". On
+//    that clip cut at 25 offsets, 50 of 54 runaway decodes (F16, Q8_0, Q4_K) had
+//    <= 33 distinct; an hour of spontaneous French never had < 52, and the
+//    Japanese of #668 never < 48.
+// Inspect the entire sequence: a loop may end before EOS, so a tail-only test
+// misses the reported 183-token あ run.
+bool excessive_repetition(const std::vector<int32_t>& ids) {
+    constexpr size_t min_repeats = 32;
+    for (size_t period = 1; period <= 4; ++period) {
+        size_t matching = 0;
+        for (size_t i = period; i < ids.size(); ++i) {
+            matching = ids[i] == ids[i - period] ? matching + 1 : 0;
+            if (matching >= period * (min_repeats - 1))
+                return true;
+        }
+    }
+    constexpr size_t window = 128, max_distinct = 40;
+    std::unordered_map<int32_t, int> in_window;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        ++in_window[ids[i]];
+        if (i >= window) {
+            const auto old = in_window.find(ids[i - window]);
+            if (--old->second == 0)
+                in_window.erase(old);
+        }
+        if (i + 1 >= window && in_window.size() <= max_distinct)
+            return true;
+    }
+    return false;
+}
+
+bool retry_repetitive_decode(cohere_v2_context* c, const float* enc, int T_enc, const std::vector<int32_t>& prompt,
+                             std::vector<int32_t>& ids, std::vector<float>& logprobs) {
+    const int requested_beam = c->params.beam_size;
+    if (requested_beam >= 5 || !excessive_repetition(ids))
+        return false;
+    std::vector<int32_t> retry_ids;
+    std::vector<float> retry_lp;
+    c->params.beam_size = 5;
+    const bool ok = greedy(c, enc, T_enc, prompt, c->params.max_new_tokens, retry_ids, &retry_lp, nullptr);
+    c->params.beam_size = requested_beam;
+    if (!ok || retry_ids.empty() || excessive_repetition(retry_ids) || detok(c->m, retry_ids).empty())
+        return false;
+    ids.swap(retry_ids);
+    logprobs.swap(retry_lp);
+    return true;
+}
+
+// One decoded stretch of audio, samples [a, b).
+struct chunk_state {
+    int a = 0, b = 0, T = 0, T_enc = 0;
+    std::vector<float> mel, enc, h_ctc, h_wb; // h_*: the timestamp heads' logits (CTC, word boundary)
+    std::vector<int32_t> ids;
+    std::vector<float> lp;
+    double mel_ms = 0, enc_ms = 0, dec_ms = 0;
+    bool looping = false;
+};
+
+// For a chunk that loops with beam 5 as well (#674): the decoder loses count in a long run of a repeated word and
+// never reaches the speech after it. Cut the chunk at the quietest 100 ms of its middle half and decode both parts
+// on their own, cutting again while a part loops and is at least 2 s long. Parts come out in time order and their
+// spectrogram frames add up to the chunk's, so word times stay exact.
+// `decode` runs the encoder, the decoder and the beam-5 retry on [a, b); false = it failed.
+bool decode_in_parts(const float* s, int a, int b, int sr, int hop, const std::function<bool(chunk_state&)>& decode,
+                     std::vector<chunk_state>& out) {
+    const int n = b - a, win = sr / 10, step = win / 4;
+    int cut = a + n / 2;
+    double best = INFINITY;
+    for (int i = a + n / 4; i + win <= a + n - n / 4; i += step) {
+        double e = 0.0;
+        for (int k = 0; k < win; k++)
+            e += (double)s[i + k] * s[i + k];
+        if (e < best) {
+            best = e;
+            cut = i + win / 2;
+        }
+    }
+    cut = a + (cut - a) / hop * hop;
+    for (const auto& part : {std::make_pair(a, cut), std::make_pair(cut, b)}) {
+        chunk_state st;
+        st.a = part.first;
+        st.b = part.second;
+        if (!decode(st))
+            return false;
+        st.looping = excessive_repetition(st.ids);
+        if (st.looping && st.b - st.a >= 2 * sr) {
+            if (!decode_in_parts(s, st.a, st.b, sr, hop, decode, out))
+                return false;
+        } else {
+            out.push_back(std::move(st));
+        }
+    }
+    return true;
 }
 
 // _place_word_boundaries: starts/ends on the spectrogram frames, start_1 < end_1 <=
@@ -2555,6 +2785,7 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
         const char* v = std::getenv(k);
         return v && *v && std::strcmp(v, "0") != 0;
     };
+    c->trim = env_on("CRISPASR_COHERE_V2_TRIM");
     c->graph_cache = env_on("CRISPASR_COHERE_V2_GRAPH_CACHE");
     c->flash = env_on("CRISPASR_COHERE_V2_FLASH");
     c->cross_f16 = env_on("CRISPASR_COHERE_V2_CROSS_F16");
@@ -2616,6 +2847,8 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
         cohere_v2_free(c);
         return nullptr;
     }
+    auto& max_clip_s = c->m.hp.max_clip_s;
+    max_clip_s = chunk_seconds(std::getenv("CRISPASR_COHERE_V2_CHUNK_SECONDS"), max_clip_s);
     if ((c->fused_qkv || c->fused_gate_up) && !fuse_decoder_weights(c, c->fused_qkv, c->fused_gate_up))
         fprintf(stderr, "%s: decoder weight fusion skipped\n", kTag);
     if (params.verbosity > 0) {
@@ -2623,6 +2856,7 @@ extern "C" struct cohere_v2_context* cohere_v2_init_from_file(const char* path,
         fprintf(stderr, "%s: encoder %d x d=%d, decoder %d x d=%d (%d/%d heads), vocab %d, %zu languages, backend %s\n",
                 kTag, hp.enc_layers, hp.enc_d, hp.dec_layers, hp.dec_d, hp.dec_heads, hp.dec_kv_heads, hp.vocab,
                 c->m.langs.size(), ggml_backend_name(c->backend));
+        fprintf(stderr, "%s: max chunk %d s, trim=%d\n", kTag, hp.max_clip_s, c->trim);
         if (c->m.n_repacked > 0)
             fprintf(stderr, "%s: %d matmul weights in the CPU repack buffer\n", kTag, c->m.n_repacked);
         fprintf(stderr,
@@ -2646,9 +2880,7 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
         return;
     free_cross(c);
     free_batch(c);
-    for (auto& row : c->kpipe_cache)
-        for (auto& kc : row)
-            kc.clear();
+    free_workspace(c);
     if (c->fuse_buf)
         ggml_backend_buffer_free(c->fuse_buf);
     if (c->fuse_ctx)
@@ -2660,16 +2892,6 @@ extern "C" void cohere_v2_free(struct cohere_v2_context* c) {
         ggml_backend_buffer_free(c->kcarry_buf);
     if (c->kcarry_ctx)
         ggml_free(c->kcarry_ctx);
-    if (c->dec_cache.g)
-        ggml_free(c->dec_cache.g);
-    if (c->dec_cache.sched)
-        ggml_backend_sched_free(c->dec_cache.sched);
-    if (c->kv_buf)
-        ggml_backend_buffer_free(c->kv_buf);
-    if (c->kv_ctx)
-        ggml_free(c->kv_ctx);
-    if (c->sched)
-        ggml_backend_sched_free(c->sched);
     if (c->m.buf)
         core_gguf::release_weight_buffer(c->m.buf);
     if (c->m.buf_cpu)
@@ -2699,6 +2921,16 @@ extern "C" void cohere_v2_set_hotwords(struct cohere_v2_context* c, const char**
 
 extern "C" void cohere_v2_set_beam_size(struct cohere_v2_context* c, int beam_size) {
     c->params.beam_size = beam_size > 1 ? beam_size : 1;
+}
+
+extern "C" void cohere_v2_set_chunk_seconds(struct cohere_v2_context* c, int seconds) {
+    if (c)
+        c->chunk_s = std::max(0, seconds);
+}
+
+extern "C" void cohere_v2_set_frequency_penalty(struct cohere_v2_context* c, float penalty) {
+    if (c)
+        c->frequency_penalty = penalty > 0.0f ? penalty : 0.0f;
 }
 
 extern "C" bool cohere_v2_is_supported_language(struct cohere_v2_context* c, const char* language) {
@@ -2793,6 +3025,7 @@ extern "C" struct cohere_v2_result* cohere_v2_transcribe_with_timestamps(struct 
                                                                          const float* samples, int n,
                                                                          const char* language, const char* mode,
                                                                          bool word_timestamps) {
+    transcription_workspace workspace{c};
     const auto& hp = c->m.hp;
     std::vector<int32_t> prompt;
     if (!build_prompt(c->m, language, mode, prompt)) {
@@ -2813,17 +3046,31 @@ extern "C" struct cohere_v2_result* cohere_v2_transcribe_with_timestamps(struct 
     auto ms = [](clk::time_point x, clk::time_point y) {
         return std::chrono::duration<double, std::milli>(y - x).count();
     };
-    const auto spans = chunks(samples, n, hp.sample_rate, hp.max_clip_s, hp.chunk_search_s);
+    const int clip_s = c->chunk_s > 0 ? std::min(c->chunk_s, hp.max_clip_s) : hp.max_clip_s;
+    const auto spans = chunks(samples, n, hp.sample_rate, clip_s, hp.chunk_search_s);
     // CRISPASR_COHERE_V2_BATCH=N: encode N chunks, then decode them together (greedy, eager attention only).
     // N = 1 runs mel -> encoder -> decode per chunk exactly as before.
     const size_t group =
         (c->batch > 1 && c->params.beam_size <= 1 && !c->flash && spans.size() > 1) ? (size_t)c->batch : 1;
-    struct chunk_state {
-        int a = 0, b = 0, T = 0, T_enc = 0;
-        std::vector<float> mel, enc, h_ctc, h_wb; // h_*: the timestamp heads' logits (CTC, word boundary)
-        std::vector<int32_t> ids;
-        std::vector<float> lp;
-        double mel_ms = 0, enc_ms = 0, dec_ms = 0;
+    auto encode = [&](chunk_state& st) {
+        const auto t0 = clk::now();
+        st.mel = compute_mel(c->m, samples + st.a, st.b - st.a, st.T);
+        const auto t1 = clk::now();
+        const bool ok = st.T > 0 && run_encoder(c, st.mel.data(), st.T, st.enc, st.T_enc, nullptr, 0,
+                                                want_words ? &st.h_ctc : nullptr, want_words ? &st.h_wb : nullptr);
+        st.mel_ms = ms(t0, t1);
+        st.enc_ms = ms(t1, clk::now());
+        return ok;
+    };
+    auto decode_part = [&](chunk_state& st) {
+        if (!encode(st))
+            return false;
+        const auto t0 = clk::now();
+        if (!greedy(c, st.enc.data(), st.T_enc, prompt, c->params.max_new_tokens, st.ids, &st.lp, nullptr))
+            return false;
+        retry_repetitive_decode(c, st.enc.data(), st.T_enc, prompt, st.ids, st.lp);
+        st.dec_ms = ms(t0, clk::now());
+        return true;
     };
     for (size_t g0 = 0; g0 < spans.size(); g0 += group) {
         const size_t g1 = std::min(spans.size(), g0 + group);
@@ -2832,16 +3079,10 @@ extern "C" struct cohere_v2_result* cohere_v2_transcribe_with_timestamps(struct 
             auto& st = cs[k];
             st.a = spans[g0 + k].first;
             st.b = spans[g0 + k].second;
-            const auto t_mel = clk::now();
-            st.mel = compute_mel(c->m, samples + st.a, st.b - st.a, st.T);
-            const auto t_enc = clk::now();
-            if (st.T <= 0 || !run_encoder(c, st.mel.data(), st.T, st.enc, st.T_enc, nullptr, 0,
-                                          want_words ? &st.h_ctc : nullptr, want_words ? &st.h_wb : nullptr))
+            if (!encode(st))
                 return nullptr;
-            const auto t_dec = clk::now();
-            st.mel_ms = ms(t_mel, t_enc);
-            st.enc_ms = ms(t_enc, t_dec);
             if (group == 1) {
+                const auto t_dec = clk::now();
                 if (!greedy(c, st.enc.data(), st.T_enc, prompt, c->params.max_new_tokens, st.ids, &st.lp, nullptr))
                     return nullptr;
                 st.dec_ms = ms(t_dec, clk::now());
@@ -2872,7 +3113,41 @@ extern "C" struct cohere_v2_result* cohere_v2_transcribe_with_timestamps(struct 
             for (auto& st : cs)
                 st.dec_ms = dt;
         }
+        std::vector<chunk_state> done;
         for (auto& st : cs) {
+            // Retry only pathological chunks: first with beam 5 on the encoder
+            // output we already have (this also covers batched greedy output),
+            // then in parts. Never truncate repetitions and call that recovery.
+            if (!excessive_repetition(st.ids)) {
+                done.push_back(std::move(st));
+                continue;
+            }
+            const double t0 = st.a / (double)hp.sample_rate, t1 = st.b / (double)hp.sample_rate;
+            const auto retry_start = clk::now();
+            const bool recovered = retry_repetitive_decode(c, st.enc.data(), st.T_enc, prompt, st.ids, st.lp);
+            st.dec_ms += ms(retry_start, clk::now());
+            std::vector<chunk_state> parts;
+            if (recovered || !decode_in_parts(samples, st.a, st.b, hp.sample_rate, hp.hop, decode_part, parts)) {
+                st.looping = !recovered;
+                parts.clear();
+                parts.push_back(std::move(st));
+            }
+            if (c->params.verbosity > 0) {
+                if (recovered)
+                    fprintf(stderr, "%s: repetitive decode at %.2f-%.2f s; replaced by one beam-5 retry\n", kTag, t0,
+                            t1);
+                else if (parts.size() > 1)
+                    fprintf(stderr, "%s: repetitive decode at %.2f-%.2f s; decoded again in %zu parts\n", kTag, t0, t1,
+                            parts.size());
+            }
+            for (auto& p : parts) {
+                if (p.looping) // the text is wrong here: say so at every verbosity
+                    fprintf(stderr, "%s: warning: repetitive decode at %.2f-%.2f s not recovered; review this part\n",
+                            kTag, p.a / (double)hp.sample_rate, p.b / (double)hp.sample_rate);
+                done.push_back(std::move(p));
+            }
+        }
+        for (auto& st : done) {
             const auto t_ts = clk::now();
             const std::string t = detok(c->m, st.ids);
             if (c->params.verbosity > 1)

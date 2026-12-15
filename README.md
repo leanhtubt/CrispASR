@@ -540,7 +540,11 @@ Full reference + tuning knobs (cluster threshold, max speakers, pluggable embedd
 
 **Voice activity detection**: `--vad` uses the default Silero VAD (~885 KB, auto-downloaded). Each VAD segment is transcribed independently, producing separate SRT/VTT entries with correct timestamps. Use `--vad --split-on-punct` for best subtitle output. Four VAD backends: Silero (default), FireRedVAD (`-vm firered`, recommended), MarbleNet (`-vm marblenet`, 439 KB, 6 languages), Whisper-VAD-EncDec (`-vm whisper-vad`, experimental).
 
+**Japanese/Chinese subtitles**: `--split-on-punct` preserves the decoder's original text and uses available word times as local anchors, with additional breaks for long passages and silence. Cohere v2 retains byte-fallback kanji and punctuation in native alignment; repetition loops at low beam widths, exact or irregular, receive one beam-5 retry and, if that loops too, are decoded in shorter parts ([#672](docs/validation/issue672-irregular-loop.md), [#674](docs/validation/issue674-loops-beyond-beam5.md)). For Japanese recordings, `-bs 5 --vad -vm firered --split-on-punct` is a useful starting point, although VAD can change recognition. To override native timestamps with Qwen3, use `-am MODEL --force-aligner`; long input requires complete native text/audio anchors or matching short VAD clips. Failed or collapsed alignment retains the native result. [Issue #668 validation](docs/validation/issue668-japanese-subtitles.md) distinguishes verified repairs from remaining timing and platform limits.
+
 **Punctuation restoration** (`--punc-model`): CTC-based backends output lowercase without punctuation. Named shortcuts: `auto`/`firered` (Chinese+English), `fullstop` (EN/DE/FR/IT, XLM-R-large), `punctuate-all` (12 languages, XLM-R-base), `pcs` (47 languages, punc + truecasing + sentence boundary detection in one model; a 167 MB mixed-precision 4-bit file with encoder layer 0 and the truecase head at Q8_0. The older all-4-bit files stay selectable as `pcs-q4k` and `pcs-q4k-imatrix`). Or pass a GGUF path directly. Also available via Python/Rust/Dart wrappers (`crispasr.PuncModel`).
+
+The managed [`punctuate-all` checkpoint](https://huggingface.co/kredor/punctuate-all) has no documented Japanese, Chinese or Korean support. Its whitespace-based restoration cannot add internal punctuation within an unspaced word. The CLI warns for known CJK language names or codes and continues with the requested model. For Cohere's native punctuation, omit `--punc-model` or use `--punc-model none`; use `--split-on-punct` to split long subtitle passages. [Issue #667 song validation](docs/validation/issue667-japanese-songs.md) compares the old and repaired formatters using fresh native timestamps from the supplied audio.
 
 **Truecasing** (`--truecase-model`): Restore German noun/name capitalization in lowercase ASR output. Three options in ascending quality: `auto` (statistical, 1.7 MB), `crf` (CRF with context, 8.5 MB), `lstm` (BiLSTM char-level, 3.2 MB, **recommended** — 97.9% F1, handles adjective/noun distinction and formal "Ihnen"). All auto-download from [`cstr/truecaser-de`](https://huggingface.co/cstr/truecaser-de). Or use `--punc-model pcs` for neural punc + truecasing in one pass (47 languages).
 
@@ -1113,7 +1117,9 @@ per backend, and worked examples for each architecture.
 
 ## GPU backend selection
 
-All backends use `ggml_backend_init_best()` which automatically picks the highest-priority compiled backend: CUDA > Metal > Vulkan > CPU. To force a specific backend:
+Whisper defaults to the first visible GPU, which can be integrated. Engines using
+ggml's automatic selection can prefer a discrete GPU. Use `--gpu-backend` to
+restrict selection to a backend and `--device` to choose a GPU within it.
 
 ```bash
 # Force Vulkan even when CUDA is available
@@ -1132,7 +1138,9 @@ GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 crispasr -m model.gguf -f audio.wav
 Build flags: `-DGGML_CUDA=ON`, `-DGGML_METAL=ON`, `-DGGML_VULKAN=ON`, `-DGGML_CANN=ON`.
 
 Notes:
-- `--gpu-backend vulkan` selects the Vulkan backend, but it does not choose which physical GPU to use. Use `-dev N` to select the Vulkan device index.
+- `--gpu-backend vulkan -dev 1` selects the second visible Vulkan GPU.
+  The CLI respects existing `GGML_VK_VISIBLE_DEVICES` and `CUDA_VISIBLE_DEVICES`
+  filters. If only one GPU is visible, its index is zero.
 - On some Windows laptops, Vulkan device `0` is the Intel iGPU and the NVIDIA GPU is `1`. If Vulkan looks unexpectedly slow, rerun with `-dev 1`.
 - The Windows convenience script `build-vulkan.bat` creates a separate Vulkan-capable binary at `build-vulkan\bin\crispasr.exe`.
 

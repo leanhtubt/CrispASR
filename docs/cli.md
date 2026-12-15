@@ -116,8 +116,16 @@ crispasr --list-backends
 | `--diagnostics`, `--diag` | Full diagnostics (build + env + GPU enumeration) and exit |
 | `-v`, `--verbose` | Verbose debug: model/cache paths, device pick, per-stage timings |
 | `--gpu-backend NAME` | Force GPU backend: `cuda`, `vulkan`, `metal`, or `cpu` (default: `auto`) |
-| `--no-gpu` / `--device N` | Disable GPU entirely, or pin to GPU index N |
+| `--no-gpu` / `--device N` | Disable GPU entirely, or pin to visible GPU index N (also `-dev N`) |
 | `--return-logits` | For dense CTC backends, write `<audio>.ctc-logits.json` containing the frame-major CTC grid (`data[t * n_vocab + v]`) plus shape metadata and any exposed vocab |
+
+Whisper counts integrated and discrete GPUs from zero after applying the
+backend filter. Without a device choice, Whisper uses the first matching GPU.
+To use the second Vulkan GPU on a hybrid laptop, run
+`crispasr --backend whisper --gpu-backend vulkan --device 1 -m auto -f audio.wav`.
+If `GGML_VK_VISIBLE_DEVICES=1` already exposes only that GPU, use index zero.
+The CLI leaves this filter and `CUDA_VISIBLE_DEVICES` unchanged.
+`--device` overrides the default from `CRISPASR_ARG_DEVICE`.
 
 ### Model resolution flags
 
@@ -231,7 +239,7 @@ document (issue #228).
 | `--vad-import FILE` | Read segment boundaries from `FILE` instead of running VAD — reuse boundaries across backends without recomputing VAD (issue #227). Implies `--vad` |
 | `--vad-import-strict` | With `--vad-import`, refuse (rather than warn) if the file's chunk length differs from this run |
 | `--vad-export-raw FILE` | Like `--vad-export`, but writes raw VAD **speech segments** (chunk-length-independent). Imports at any `--chunk-seconds`, re-chunked per run. Implies `--vad` |
-| `-ck N`, `--chunk-seconds N` | Fallback chunk size when VAD is off (default 30 s). Backends declaring `CAP_UNBOUNDED_INPUT` / `CAP_INTERNAL_CHUNKING` handle long audio themselves and ignore it unless you pass it explicitly. Cuts land at the quietest 100 ms in the last 5 s of each window; a resulting slice with no speech above the recording's noise floor is skipped rather than transcribed (#471; `CRISPASR_ENERGY_SILENCE_GATE=0` keeps it) |
+| `-ck N`, `--chunk-seconds N` | Fallback chunk size when VAD is off (default 30 s). Backends declaring `CAP_UNBOUNDED_INPUT` / `CAP_INTERNAL_CHUNKING` handle long audio themselves and ignore it unless you pass it explicitly (`cohere_v2`: at most 35). Cuts land at the quietest 100 ms in the last 5 s of each window; a resulting slice with no speech above the recording's noise floor is skipped rather than transcribed (#471; `CRISPASR_ENERGY_SILENCE_GATE=0` keeps it) |
 | `--chunk-overlap F` | Overlap context (seconds) at chunk boundaries (default 3.0) |
 | `--lcs-dedup auto\|on\|off` | NeMo-style sub-word LCS dedup across chunk boundaries (default `auto` — fires when chunking with overlap) |
 | `--lcs-min-length N` | Minimum LCS length to act on (default 1; raise to 3-4 on long-silence audio where blank tokens dominate boundaries) |
@@ -966,7 +974,7 @@ exact decoded output remain private.
 | `-bs N`, `--beam-size N` | Beam search width. Unset means greedy for ASR backends; whisper substitutes 5 when beam search is engaged. **m2m100 / wmt21 default to 5 when unset** (#439) — every checkpoint in that family declares `num_beams: 5` in its own `config.json`, and greedy decoding on them collapses into repetition; pass `--beam-size 1` for greedy. Supported on: whisper, parakeet, nemotron, canary, canary-qwen, cohere, cohere_v2, granite, qwen3, voxtral, voxtral4b, glm-asr, kyutai-stt, moonshine, moonshine-streaming, firered-asr, omniasr, gemma4-e2b, funasr, sensevoice, granite-nle, moss-audio, moss-transcribe, moss-diarize, raon-speech, hojo-asr (beam 4 by default, the checkpoint's recipe, transformers-exact with a KV slot per beam; -bs 1 = greedy), jais-asr, higgs-stt, ark-asr, mimo-asr, m2m100, madlad/t5. Also lfm2-audio (stub). Not applicable to paraformer (NAR) |
 | `-tpi F`, `--temperature-inc F` | Whisper temperature-fallback increment |
 | `-nf`, `--no-fallback` | Disable temperature fallback (equivalent to `--temperature-inc 0`) |
-| `--frequency-penalty F` | Opt-in repeated generated-token penalty for autoregressive ASR backends (`0.0` disabled). Applied to generated output tokens before greedy/sampling selection. |
+| `--frequency-penalty F` | Opt-in repeated generated-token penalty for autoregressive ASR backends (`0.0` disabled). Applied to generated output tokens before greedy/sampling selection. `cohere_v2`: greedy only, and not recommended — counts run over the whole chunk, and `0.4` degraded speech that decodes correctly without it ([#672](validation/issue672-irregular-loop.md)); prefer `-bs 5`. |
 | `--grammar FNAME` | GBNF grammar file for constrained whisper decoding |
 | `--grammar-rule NAME` | Top-level rule name in the grammar. No default — grammar-constrained decoding only engages when both `--grammar` and `--grammar-rule` are given |
 | `--grammar-penalty F` | Scales down logits of tokens that violate the grammar (default: `100.0`) |
@@ -1393,9 +1401,27 @@ whether to switch to cross-lingual synthesis. See
 | Flag | Meaning |
 |---|---|
 | `--no-punctuation` | Disable punctuation in the output. Native for cohere/canary, post-processed for everyone else |
-| `--punc-model FNAME` | Punctuation-restoration GGUF: `auto`, `firered`, `fullstop`, `punctuate-all`, or a path |
+| `--punc-model FNAME` | Punctuation-restoration GGUF: `auto`, `firered`, `fullstop`, `punctuate-all`, or a path; `none`/`off` disables the optional model |
 | `--truecase-model FNAME` | Truecaser: `auto` (German) or a path to a `.bin` |
 | `--flush-after N` | Flush SRT to stdout every N segments (`0` = all at the end, the default) |
+
+The managed [`punctuate-all` checkpoint](https://huggingface.co/kredor/punctuate-all)
+documents support for `en`, `de`, `fr`, `es`, `bg`, `it`, `pl`, `nl`, `cs`,
+`pt`, `sk` and `sl`. Japanese, Chinese and Korean are outside that list.
+The CLI warns when this alias is selected with a known CJK language name or
+code, before downloading or loading the punctuation model, and continues with
+the requested model. Local/custom model paths receive no language-capability
+claim. Its whitespace-based restoration cannot insert internal marks into an
+unspaced word, so it cannot supply Japanese sentence boundaries that way.
+
+For Cohere output, `--punc-model none` disables the optional post-processor while
+retaining native punctuation. `--no-punctuation` requests punctuation-free
+output. Use `--split-on-punct` for additional subtitle breaks based on native
+word times, length and silence even when sentence punctuation is sparse.
+Supplying `-am MODEL` alone keeps native timestamps; use `--force-aligner` to
+explicitly request replacement alignment. See the
+[Japanese song validation](validation/issue667-japanese-songs.md) for the
+measured cue lengths and the limits of the CPU/Q8 check.
 
 ### Text-to-text translate (m2m100, WMT21, Opus-MT, MADLAD-400)
 

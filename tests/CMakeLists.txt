@@ -3543,6 +3543,21 @@ catch_discover_tests(test-issue-150-cjk-fallback
     PROPERTIES LABELS "unit;output;issue-150"
 )
 
+# Japanese transcript preservation and local subtitle timing (#668).
+add_executable(test-issue-668-subtitles
+    test-issue-668-subtitles.cpp
+    ${PROJECT_SOURCE_DIR}/examples/cli/crispasr_output.cpp
+)
+target_include_directories(test-issue-668-subtitles PRIVATE
+    ${PROJECT_SOURCE_DIR}/examples/cli
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-issue-668-subtitles PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(test-issue-668-subtitles
+    TEST_SPEC "[issue-668]"
+    PROPERTIES LABELS "unit;output;issue-668"
+)
+
 # ─── test-issue-465-hangul-spaces — Korean keeps word spaces in display segments (hermetic, unit)
 add_executable(test-issue-465-hangul-spaces
     test-issue-465-hangul-spaces.cpp
@@ -3817,6 +3832,25 @@ catch_discover_tests(test-utterance-stream
     TEST_SPEC "[utterance-stream]"
     PROPERTIES LABELS "unit"
 )
+
+# These probes inspect private Cohere v2 allocation state. Each builds the
+# implementation once, without exporting test hooks or linking cohere_v2.
+add_executable(test-cohere-v2-memory test-cohere-v2-memory.cpp)
+target_link_libraries(test-cohere-v2-memory PRIVATE ggml ggml-base Threads::Threads crispasr-core ctc-align)
+add_test(NAME cohere-v2-memory COMMAND test-cohere-v2-memory)
+set_tests_properties(cohere-v2-memory PROPERTIES LABELS "unit;cohere_v2")
+
+# The optional reference directory contains the base revision's cohere_v2.cpp.
+# Keep the ggml revision, compiler flags and harness identical across both arms.
+function(cohere_v2_benchmark target)
+    add_executable(${target} EXCLUDE_FROM_ALL cohere-v2-memory-bench.cpp)
+    target_link_libraries(${target} PRIVATE ggml ggml-base Threads::Threads crispasr-core ctc-align)
+endfunction()
+cohere_v2_benchmark(cohere-v2-memory-bench)
+if(CRISPASR_COHERE_V2_REFERENCE_DIR)
+    cohere_v2_benchmark(cohere-v2-memory-base)
+    target_include_directories(cohere-v2-memory-base BEFORE PRIVATE "${CRISPASR_COHERE_V2_REFERENCE_DIR}")
+endif()
 
 # ─── test-cohere-v2-align — label-id CTC forced alignment (Cohere Transcribe 2 word timestamps)
 add_executable(test-cohere-v2-align
@@ -6392,6 +6426,22 @@ if(UNIX AND Python3_EXECUTABLE)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_session_utf8.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(test-session-utf8 PROPERTIES LABELS "unit;session" TIMEOUT 60)
+    add_test(NAME test-cohere-v2-text-integrity
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_v2_text_integrity.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-cohere-v2-text-integrity PROPERTIES LABELS "unit;cohere_v2;issue-668" TIMEOUT 60)
+    add_test(NAME test-punctuation-language-warning
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_punctuation_language_warning.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-punctuation-language-warning PROPERTIES LABELS "unit;punctuation;issue-667" TIMEOUT 60)
+    add_test(NAME test-cohere-v2-retry-failures
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_v2_retry_failures.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-cohere-v2-retry-failures PROPERTIES LABELS "unit;cohere_v2;issue-664;issue-668" TIMEOUT 120)
+    add_test(NAME test-issue668-qwen-alignment
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_issue668_qwen_alignment.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-issue668-qwen-alignment PROPERTIES LABELS "unit;align;issue-668" TIMEOUT 120)
     add_test(NAME test-parakeet-window-metadata
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_parakeet_window_metadata.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
