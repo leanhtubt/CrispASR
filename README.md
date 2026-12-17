@@ -1,6 +1,6 @@
 # CrispASR
 
-**One C++ binary, 150 backends — 71 of them TTS engines — plus multilingual text translation, zero Python dependencies.**
+**One C++ binary, 151 backends — 71 of them TTS engines — plus multilingual text translation, zero Python dependencies.**
 
 CrispASR started as a fork of [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and extends that base into a **unified speech engine** called `crispasr`, backed by full ggml C++ runtimes for major open-weights ASR *and* TTS architectures. One build, one binary, one consistent CLI — pick the backend at the command line or let CrispASR auto-detect it from your GGUF file. See [Text-to-Speech](#text-to-speech-models) for the TTS side.
 
@@ -25,7 +25,7 @@ live transcription + TTS + language detection, auto-deployed from `hf-space/`.
 
 | Project | What it does |
 |---|---|
-| **[CrispASR](https://github.com/CrispStrobe/CrispASR)** | This repo — C++ speech engine. 150 backends (71 TTS), CLI + HTTP server + C-ABI + Python/Rust/Dart/Go/Ruby/Java bindings. |
+| **[CrispASR](https://github.com/CrispStrobe/CrispASR)** | This repo — C++ speech engine. 151 backends (71 TTS), CLI + HTTP server + C-ABI + Python/Rust/Dart/Go/Ruby/Java bindings. |
 | **[CrisperWeaver](https://github.com/CrispStrobe/CrisperWeaver)** | Cross-platform Flutter transcription app built on CrispASR. Desktop + mobile,  model browser with download queue, mic capture, SRT/VTT/JSON export, diarization, batch processing. Fully offline. |
 | **[CrispEmbed](https://github.com/CrispStrobe/CrispEmbed)** | Text-related engine via ggml — same philosophy as CrispASR but for embeddings, retrieval, OCR and OMR, Math and Music Notation. Numerous architectures (XLM-R, Qwen3-Embed, Gemma3, ModernBERT, ...), dense + sparse + ColBERT + reranking. PP-OCR, Tesseract, EasyOCR, InternVL2, etc. Python/Rust/Dart bindings. |
 | **[Susurrus](https://github.com/CrispStrobe/Susurrus)** | Python ASR GUI with 9 backends (faster-whisper, mlx-whisper, voxtral, insanely-fast-whisper, ...). The Python counterpart to CrispASR's C++ approach. |
@@ -154,7 +154,7 @@ step. See **[docs/troubleshooting.md](docs/troubleshooting.md)**.
 
 ## Supported backends
 
-CrispASR ships **150 backends** (see the [generated feature matrix](docs/feature-matrix.md) for the authoritative, auto-counted list) — the majority for transcription/translation, and
+CrispASR ships **151 backends** (see the [generated feature matrix](docs/feature-matrix.md) for the authoritative, auto-counted list) — the majority for transcription/translation, and
 **71 TTS engines** for synthesis. It also ships audio-to-audio S2S backends,
 including Sidon restoration and the VoxCPM2 AudioVAE speech upscaler; see the [feature matrix](docs/feature-matrix.md)
 for the complete capability list.
@@ -208,6 +208,7 @@ from the GGUF metadata. Jump to the [TTS table](#text-to-speech-models) for the 
 | **raon-speech** | [`KRAFTON/Raon-Speech-9B`](https://huggingface.co/cstr/raon-speech-9b-GGUF) | Qwen3-Omni audio tower + adaptor + Qwen3 36L LLM (speech-to-text subset; 8 s chunks at 24 kHz) | en, ko | CC-BY-NC-4.0 (non-commercial) |
 | **rumble-2-flash** | [`Reson8/Rumble-2-Flash`](https://huggingface.co/Reson8/Rumble-2-Flash) | Qwen3-ASR 0.5B fine-tune (audio 18L + Qwen3 14L LLM, 99.6k vocab, Reson8 control tokens) | 45 | Apache-2.0 |
 | **oruk-fourier-2b** | [`oruk/oruk-fourier-2b`](https://huggingface.co/cstr/oruk-fourier-2b-GGUF) | Qwen3-ASR-1.7B English fine-tune (standard qwen3 runtime; `--backend oruk-fourier-2b -m auto --accept-license cc-by-nc-4.0`) | en | CC-BY-NC-4.0 (non-commercial) |
+| **odesa-1-mini** | [`SperoAI/odesa-1-mini`](https://huggingface.co/cstr/odesa-1-mini-GGUF) | Qwen3-ASR-1.7B English fine-tune by PatientDesk AI / Spero Voice Lab (standard qwen3 runtime; `--backend odesa-1-mini -m auto -l en`) | en | Apache-2.0 |
 | **qwen3-ja-anime** | [`jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf`](https://huggingface.co/jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf) | Qwen3-ASR-1.7B fine-tuned for Japanese anime/galgame speech | ja + 30 langs | Apache-2.0 |
 | **musci-asr** | [`Musci-research/Musci-ASR-qwen-1019`](https://huggingface.co/cstr/musci-asr-qwen-1019-GGUF) | Qwen3-ASR-1.7B GRPO fine-tune (Open ASR Leaderboard data) | 30 langs | Apache-2.0 |
 | **mega-asr** | [`zhifeixie/Mega-ASR`](https://huggingface.co/zhifeixie/Mega-ASR) | Qwen3-ASR-1.7B + merged robustness LoRA; always-on robust path | noisy / degraded speech | Apache-2.0 |
@@ -451,6 +452,10 @@ for the per-task flags and output formats.
   into `<input>_voice.wav` plus the removed `<input>_background.wav`. Offline
   and realtime (causal, 20 ms look-ahead) checkpoints; also served by
   `--separate-model` on `/v1/audio/separation` and `Session.separate()`.
+- **Speaker separation** (`--separate --backend mtsidon`) — SaruLab
+  [**MT-Sidon**](docs/mt-sidon.md): one restored 24 kHz track per speaker of a
+  conversation, up to four speakers found automatically (weights CC-BY-NC-4.0,
+  non-commercial use only).
 - **Piano transcription** (`--backend piano-transcription`) — piano audio →
   note events (88 keys @ 100 fps, ByteDance/Kong CRNN; F16 GGUF ≈ 77 MB).
 - **Polyphonic note events** (`--backend basic-pitch`) — Spotify Basic Pitch,

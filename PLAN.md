@@ -1,3 +1,15 @@
+### MT-Sidon multi-speaker separation (#675)
+
+- Claimed 2026-12-14 in `feat/mt-sidon-675`: `--separate --backend mtsidon`,
+  one 24 kHz track per speaker. Encoder and decoder run in `src/sidon.cpp`,
+  activities come from `nemotron3-diar`. `tools/ci-heavy/mt_sidon_port.py`
+  converts, quantizes and compares with upstream's Python on CPU.
+- F16 and Q8_0 pass every stage against upstream on CPU and CUDA; Q4_K fails the
+  predictor and is not published. Q8_0 (registry default) and F16 are on
+  `cstr/MT-Sidon-GGUF`. [Numbers](docs/mt-sidon.md#validation).
+- Left out: upstream's `--enrollment` mode (needs WavLM-SV), and a mixed-precision
+  Q4.
+
 ### Cohere v1 and v2 front end against transformers
 
 - `fix/cohere-v2-exact-frontend` (2026-12-14): the GGUFs hold the checkpoint's
@@ -368,7 +380,7 @@
 - [Current maintenance handoff](docs/maintenance-handoff.md) and
   [release readiness](docs/validation/release-readiness-20261202.md) reconcile
   all 14 open issues and the sole open PR against actual source/comments.
-  [Draft v0.8.56 notes](RELEASE_NOTES_v0.8.56.md) are ready; VERSION remains
+  [v0.8.56 notes](https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.56) are ready; VERSION remains
   0.8.55. No bump/tag/publication or issue closure.
 - [PR #616 direction](docs/validation/compact-redux-integration-direction.md):
   prefer the existing ggml fork, format/CPU first and separate accelerators;

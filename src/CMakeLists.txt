@@ -613,6 +613,12 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(crispasr-lib PUBLIC ggml Threads::Threads audioseal crispasr-core snac ${CMAKE_DL_LIBS})
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BUILD_SHARED_LIBS AND GGML_BACKEND_DL)
+    # Backend modules are loaded through the ggml registry. Reject direct
+    # references to module symbols when linking libcrispasr.
+    target_link_options(crispasr-lib PRIVATE "LINKER:-z,defs")
+endif()
+
 # glint — in-tree clean-room codec suite. crispasr_audio.cpp uses its AAC-LC
 # decoder for cross-platform raw-ADTS (.aac) input (glint target is defined
 # later via add_subdirectory(glint); CMake resolves the link at generate time).
@@ -3023,6 +3029,17 @@ if (CRISPASR_BUILD_MINI_BSR_PROBE)
     set_target_properties(mini-bs-roformer-validation PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 
+# mt-sidon — SaruLab MT-Sidon multi-speaker separation (#675)
+# Graphs live in sidon, speaker activities come from nemotron3-diar.
+add_library(mt-sidon STATIC mt_sidon.h mt_sidon.cpp)
+set_target_properties(mt-sidon PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(mt-sidon PUBLIC .)
+target_compile_features(mt-sidon PUBLIC cxx_std_17)
+target_link_libraries(mt-sidon PUBLIC sidon nemotron3-diar crispasr-core ggml ggml-base crispasr_link_ggml_cpu)
+if (NOT MSVC)
+    target_compile_options(mt-sidon PRIVATE -O3)
+endif()
+
 # voice-isolator — Inworld Voice Isolator v1 (48 kHz voice isolation, #602)
 # Band-split dual-path attention + Mamba (ggml ssm_conv/ssm_scan) graphs.
 add_library(voice-isolator STATIC voice_isolator.h voice_isolator.cpp)
@@ -3522,6 +3539,9 @@ if (TARGET mel-band-roformer)
 endif()
 if (TARGET mini-bs-roformer)
     target_link_libraries(crispasr-lib PUBLIC mini-bs-roformer)
+endif()
+if (TARGET mt-sidon)
+    target_link_libraries(crispasr-lib PUBLIC mt-sidon)
 endif()
 if (TARGET voice-isolator)
     target_link_libraries(crispasr-lib PUBLIC voice-isolator)

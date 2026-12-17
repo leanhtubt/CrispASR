@@ -576,6 +576,8 @@ static bool whisper_params_parse_arg_backend_vad(int argc, char** argv, int& i, 
         // >0 pins the speaker count for --diarize-method foxnose, skipping
         // automatic estimation entirely.
         params.diarize_num_speakers = std::stoi(ARGV_NEXT);
+    } else if (arg == "--mtsidon-batch-speakers") {
+        params.mtsidon_batch_speakers = true;
     } else if (arg == "--cache-dir") {
         params.cache_dir = ARGV_NEXT;
     } else if (arg == "--alt") {
@@ -670,6 +672,8 @@ static bool whisper_params_parse_arg_streaming_tts(int argc, char** argv, int& i
             params.tts_speed = 1.0f;
         if (params.tts_speed > 4.0f)
             params.tts_speed = 4.0f;
+    } else if (arg == "--tts-pitch-shift") {
+        params.tts_pitch_shift = std::stof(ARGV_NEXT);
     } else if (arg == "--tts-duration") {
         // Exact target duration in seconds (omnivoice; upstream `duration` parity).
         params.tts_duration = std::stof(ARGV_NEXT);
@@ -1635,6 +1639,10 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
     fprintf(out, "             --separate-model PATH    server: enable POST /v1/audio/separation backed by "
                  "this GGUF (htdemucs or mel-band-roformer; independent of --model)\n");
     fprintf(out,
+            "             --mtsidon-batch-speakers [%-7s] MT-Sidon: restore all speakers in one batched "
+            "pass (faster, K x activation VRAM; env CRISPASR_MTSIDON_BATCH_SPEAKERS=1)\n",
+            params.mtsidon_batch_speakers ? "on" : "off");
+    fprintf(out,
             "             --tts-steps N            [%-7d] diffusion/ODE steps (vibevoice 10-20; irodori 40; "
             "chatterbox/f5/tada)\n",
             params.tts_steps);
@@ -1664,6 +1672,8 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
         "             --tts-speed X            [%-7.2f] speaking-rate multiplier (kokoro/omnivoice/f5/piper/melotts/"
         "fastpitch): >1 faster/shorter, <1 slower/longer\n",
         params.tts_speed);
+    fprintf(out, "             --tts-pitch-shift HZ     [%-7.1f] add HZ to the predicted pitch (fastpitch)\n",
+            params.tts_pitch_shift);
     fprintf(out,
             "             --tts-duration X         [%-7s] EXACT target duration in seconds (omnivoice): wins over the "
             "text/rate estimate; 0 = estimate\n",
@@ -1730,7 +1740,7 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
             params.require_word_timestamps ? "true" : "false", params.require_punctuation ? "true" : "false");
     fprintf(out,
             "             --separate                  [%-7s] source separation task; writes <input>_<stem>.wav "
-            "(mel-band-roformer / htdemucs, arch auto-detected)\n",
+            "(mel-band-roformer / htdemucs / mtsidon for one track per speaker, arch auto-detected)\n",
             params.separate ? "true" : "false");
     fprintf(out, "             --stems LIST                [%-7s] comma-separated stems to write (default all)\n",
             params.stems.empty() ? "all" : params.stems.c_str());

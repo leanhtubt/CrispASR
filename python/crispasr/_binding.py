@@ -2702,7 +2702,7 @@ class Session(SessionExtras):
         """Control session-level auto-chunking for long audio (> 30 s).
 
         When enabled (the default), long audio is sliced at quiet points into chunks
-        of up to `chunk_seconds` (default 30 s) before transcribing.
+        of up to `chunk_seconds` (default 30 s; 120 s for voxtral) before transcribing.
         Pass ``enabled=False`` to disable auto-chunking and pass audio to the model whole.
         Pass ``chunk_seconds > 0`` to customize the chunk window.
         """
@@ -3494,12 +3494,14 @@ class Session(SessionExtras):
         stem names (``"drums"``, ``"bass"``, ``"other"``, ``"vocals"``)
         to stereo interleaved float32 numpy arrays.
 
-        Works with ``htdemucs``, ``mel-band-roformer``, ``mini-bs-roformer``, ``scnet`` and
-        ``voice-isolator``.
+        Works with ``htdemucs``, ``mel-band-roformer``, ``mini-bs-roformer``, ``scnet``,
+        ``voice-isolator`` and ``mtsidon``.
         Mini BS RoFormer returns ``bass``, ``drums``, ``other``, ``vocals`` in
         that order. ``voice-isolator`` (Inworld Voice Isolator, 48000 Hz) mixes
         the input to mono and returns ``voice`` and ``background``
         (= input - voice), each duplicated to stereo interleaved (L = R).
+        ``mtsidon`` (MT-Sidon, 24000 Hz) returns one such track per speaker,
+        ``speaker1``, ``speaker2``, ... in order of arrival.
         Arrays own their storage and survive subsequent calls.
         """
         lib = self._lib

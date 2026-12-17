@@ -101,6 +101,14 @@ target_include_directories(test-realtime-turn-buffer PRIVATE ${PROJECT_SOURCE_DI
 target_link_libraries(test-realtime-turn-buffer PRIVATE Catch2::Catch2WithMain)
 catch_discover_tests(test-realtime-turn-buffer PROPERTIES LABELS "unit;realtime")
 
+add_executable(test-ws-auth test-ws-auth.cpp)
+target_include_directories(test-ws-auth PRIVATE ${PROJECT_SOURCE_DIR}/examples/server)
+target_link_libraries(test-ws-auth PRIVATE Catch2::Catch2WithMain)
+if (WIN32)
+    target_link_libraries(test-ws-auth PRIVATE ws2_32)
+endif()
+catch_discover_tests(test-ws-auth PROPERTIES LABELS "unit;realtime;ws")
+
 add_executable(test-index-echo-live test_index_echo_live.cpp)
 target_include_directories(test-index-echo-live PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test-index-echo-live PRIVATE Catch2::Catch2WithMain index_echo crispasr-lib)
@@ -117,6 +125,13 @@ add_executable(test-index-echo-batch test-index-echo-batch.cpp)
 target_include_directories(test-index-echo-batch PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test-index-echo-batch PRIVATE Catch2::Catch2WithMain crispasr-llama-core)
 catch_discover_tests(test-index-echo-batch PROPERTIES LABELS "unit;index-echo")
+
+# core_backend::sched_results_valid (#683): detects a Metal failure reported as
+# success. On a CPU-only scheduler it must pass without probing anything.
+add_executable(test-backend-status test-backend-status.cpp)
+target_include_directories(test-backend-status PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test-backend-status PRIVATE Catch2::Catch2WithMain ggml ggml-cpu)
+catch_discover_tests(test-backend-status PROPERTIES LABELS "unit;backend-status")
 
 # Runtime-owned (llama) scheduler access to the shared activation collector.
 add_executable(test-imatrix-callback
@@ -3781,6 +3796,22 @@ catch_discover_tests(test-lcs-dedup-driver
     PROPERTIES LABELS "unit;lcs;lcs-dedup"
 )
 
+# ─── test-loop-guard — Catch2 unit tests for core_loop_guard::Guard, which
+# stops a decoder's repetition loop while it is decoded.
+add_executable(test-loop-guard
+    test-loop-guard.cpp
+)
+target_include_directories(test-loop-guard PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test-loop-guard PRIVATE
+    Catch2::Catch2WithMain
+)
+catch_discover_tests(test-loop-guard
+    TEST_SPEC "[loop-guard]"
+    PROPERTIES LABELS "unit;loop-guard"
+)
+
 # ─── test-ngram-loop-fix — Catch2 unit tests for core_ngram::fix_loops, the
 # shared greedy-n-gram-loop collapse used by higgs-audio-v3-stt and
 # moss-transcribe to clean degenerate repeated-phrase output (issue #218).
@@ -6438,6 +6469,11 @@ if(UNIX AND Python3_EXECUTABLE)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_v2_retry_failures.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(test-cohere-v2-retry-failures PROPERTIES LABELS "unit;cohere_v2;issue-664;issue-668" TIMEOUT 120)
+    add_test(NAME test-cohere-v2-request-hotwords
+        COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
+            ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_v2_request_hotwords.py
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(test-cohere-v2-request-hotwords PROPERTIES LABELS "unit;cohere_v2;server" TIMEOUT 120)
     add_test(NAME test-issue668-qwen-alignment
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_issue668_qwen_alignment.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
@@ -6610,6 +6646,13 @@ catch_discover_tests(test-core-gap-fill-policy
         LABELS unit
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
 )
+
+# ─── test-mt-sidon-plan — MT-Sidon speaker selection and latent join (#675, hermetic, unit)
+add_executable(test-mt-sidon-plan test-mt-sidon-plan.cpp)
+target_include_directories(test-mt-sidon-plan PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test-mt-sidon-plan PRIVATE Catch2::Catch2WithMain)
+target_compile_features(test-mt-sidon-plan PRIVATE cxx_std_17)
+catch_discover_tests(test-mt-sidon-plan PROPERTIES LABELS "unit")
 
 # ─── test-arch-backend-map — general.architecture → backend table (hermetic, unit)
 # Guards issue #335: the C ABI and the CLI each had their own copy of this map
